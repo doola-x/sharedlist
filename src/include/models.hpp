@@ -195,6 +195,24 @@ struct TrackModel {
 	}
 };
 
+struct MemberModel {
+	int user_id = 0;
+	string name;
+	string image_url;
+	string role;
+	string joined_at;
+
+	static MemberModel fromRow(sqlite3_stmt* stmt) {
+		MemberModel member;
+		member.user_id = sqlite3_column_int(stmt, 0);
+		member.name = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
+		member.image_url = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 2));
+		member.role = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 3));
+		member.joined_at = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 4));
+		return member;
+	}
+};
+
 struct SharedlistTrackModel {
     string id;
     string name;

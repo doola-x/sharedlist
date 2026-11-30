@@ -140,6 +140,53 @@ bool Sharedlist::isMember(int sharedlist_id, int user_id) const {
 	return db->query<IdModel>(sql, params).size() == 1;
 }
 
+int Sharedlist::createInvite(int sharedlist_id, int created_by, const string& token, int64_t expires_at) const {
+	const string sql = "insert into sharedlist_invites (sharedlist_id, token, created_by, expires_at) values (?, ?, ?, ?)";
+	DbParams params = {sharedlist_id, token, created_by, expires_at};
+	return db->prepareStatement(sql, params);
+}
+
+int Sharedlist::revokeInvites(int sharedlist_id) const {
+	const string sql = "update sharedlist_invites set revoked = 1 where sharedlist_id = ? and revoked = 0";
+	DbParams params = {sharedlist_id};
+	return db->prepareStatement(sql, params);
+}
+
+// returns the joined sharedlist id, or -1 if the token is unknown, expired, revoked,
+// or the insert failed. joining a list you're already in is a no-op success.
+int Sharedlist::joinByInvite(const string& token, int user_id, int64_t now) const {
+	const string sql = "select sharedlist_id from sharedlist_invites"
+		" where token = ? and revoked = 0 and expires_at > ?";
+	DbParams params = {token, now};
+	vector<IdModel> rows = db->query<IdModel>(sql, params);
+	if (rows.size() != 1) return -1;
+	int sharedlist_id = rows[0].id;
+
+	const string join_sql = "insert or ignore into sharedlist_members (sharedlist_id, user_id, role)"
+		" values (?, ?, 'member')";
+	DbParams join_params = {sharedlist_id, user_id};
+	if (db->prepareStatement(join_sql, join_params) == 1) return -1;
+	return sharedlist_id;
+}
+
+vector<MemberModel> Sharedlist::getMembers(int sharedlist_id) const {
+	const string sql =
+		"select m.user_id, coalesce(sp.display_name, u.username, ''), coalesce(sp.image_url, ''),"
+		" m.role, coalesce(m.joined_at, '')"
+		" from sharedlist_members m join users u on u.id = m.user_id"
+		" left join spotify_profiles sp on sp.user_id = m.user_id"
+		" where m.sharedlist_id = ? order by m.role = 'owner' desc, m.joined_at, m.id";
+	DbParams params = {sharedlist_id};
+	return db->query<MemberModel>(sql, params);
+}
+
+// never removes the owner; that would orphan the sharedlist
+int Sharedlist::removeMember(int sharedlist_id, int user_id) const {
+	const string sql = "delete from sharedlist_members where sharedlist_id = ? and user_id = ? and role != 'owner'";
+	DbParams params = {sharedlist_id, user_id};
+	return db->prepareStatement(sql, params);
+}
+
 bool Sharedlist::getSharedlistInfo(int sharedlist_id, SharedlistInfoModel& info) const {
 	const string sql =
 		"select coalesce(sp.display_name, u.username), coalesce(sl.created_at, ''), sl.origin_type, sl.origin_id,"

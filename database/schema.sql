@@ -84,6 +84,17 @@ CREATE TABLE IF NOT EXISTS "sharedlist_members" (
 	foreign key (sharedlist_id) references sharedlists(id) on delete cascade,
 	foreign key (user_id) references users(id) on delete cascade
 );
+CREATE TABLE IF NOT EXISTS "sharedlist_invites" (
+	id integer primary key autoincrement,
+	sharedlist_id integer not null,
+	token text not null unique,
+	created_by integer not null,
+	created_at datetime default current_timestamp,
+	expires_at integer not null,
+	revoked integer not null default 0,
+	foreign key (sharedlist_id) references sharedlists(id) on delete cascade,
+	foreign key (created_by) references users(id) on delete cascade
+);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_token ON sessions(session_token);
 CREATE INDEX IF NOT EXISTS idx_sharedlist_tracks_position ON sharedlist_tracks(sharedlist_id, position);
