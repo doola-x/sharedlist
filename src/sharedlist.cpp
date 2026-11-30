@@ -1,4 +1,5 @@
 #include <iostream>
+#include <unordered_set>
 #include "include/sharedlist.hpp"
 
 using namespace std;
@@ -30,8 +31,18 @@ int Sharedlist::createSharedlist(int user_id, const string& origin_type, const s
 			<< " origin " << origin_id << endl;
 		return -1;
 	}
-	cout << "created sharedlist id: " << sharedlists[0].id << endl;
-	return sharedlists[0].id;
+	int sharedlist_id = sharedlists[0].id;
+
+	const string member_sql = "insert or ignore into sharedlist_members (sharedlist_id, user_id, role)"
+		" values (?, ?, 'owner')";
+	DbParams member_params = {sharedlist_id, user_id};
+	if (db->prepareStatement(member_sql, member_params) == 1) {
+		cerr << "could not add owner " << user_id << " as member of sharedlist " << sharedlist_id << endl;
+		return -1;
+	}
+
+	cout << "created sharedlist id: " << sharedlist_id << endl;
+	return sharedlist_id;
 }
 
 vector<SharedlistTrackModel> Sharedlist::fetchSpotifyTracks(
@@ -123,6 +134,12 @@ bool Sharedlist::isOwner(int sharedlist_id, int user_id) const {
 	return db->query<SharedlistModel>(sql, params).size() == 1;
 }
 
+bool Sharedlist::isMember(int sharedlist_id, int user_id) const {
+	const string sql = "select id from sharedlist_members where sharedlist_id = ? and user_id = ?";
+	DbParams params = {sharedlist_id, user_id};
+	return db->query<IdModel>(sql, params).size() == 1;
+}
+
 bool Sharedlist::getSharedlistInfo(int sharedlist_id, SharedlistInfoModel& info) const {
 	const string sql =
 		"select coalesce(sp.display_name, u.username), coalesce(sl.created_at, ''), sl.origin_type, sl.origin_id,"
@@ -145,20 +162,26 @@ vector<TrackModel> Sharedlist::getSharedlistTracks(int sharedlist_id, int offset
 		" coalesce(t.duration_ms, 0), coalesce(t.image_url, ''), coalesce(t.explicit, 0)"
 		" from tracks t"
 		" join sharedlist_tracks st on st.origin_id = t.origin_id"
-		" where st.sharedlist_id = ? order by t.id"
+		" where st.sharedlist_id = ? order by st.position, st.id"
 		" limit ? offset ?";
 	DbParams params = {sharedlist_id, limit + 1, offset};
 	return db->query<TrackModel>(sql, params);
 }
 
 int Sharedlist::syncSharedlistTracks(const vector<SharedlistTrackModel>& tracks_vec, int sharedlist_id) const {
-	const string sql = "insert or ignore into sharedlist_tracks (sharedlist_id, origin_id)"
-		" values (?, ?)";
+	// positions follow the order the origin returned. a track listed twice keeps its
+	// first slot (one row per track per sharedlist), so positions stay dense.
+	const string sql = "insert into sharedlist_tracks (sharedlist_id, origin_id, position)"
+		" values (?, ?, ?)"
+		" on conflict(sharedlist_id, origin_id) do update set position = excluded.position";
 
 	int failed = 0;
+	int position = 0;
+	unordered_set<string> seen;
 	db->execute("BEGIN");
 	for (auto& track : tracks_vec) {
-		DbParams params = {sharedlist_id, track.id};
+		if (!seen.insert(track.id).second) continue;
+		DbParams params = {sharedlist_id, track.id, position++};
 		if (db->prepareStatement(sql, params) == 1) failed++;
 	}
 	db->execute("COMMIT");

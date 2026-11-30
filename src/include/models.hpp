@@ -15,6 +15,17 @@ inline string firstImageUrl(const crow::json::rvalue& obj) {
 	return jsonString(obj["images"][0], "url");
 }
 
+// for existence checks that only need a row id back
+struct IdModel {
+	int id;
+
+	static IdModel fromRow(sqlite3_stmt* stmt) {
+		IdModel row;
+		row.id = sqlite3_column_int(stmt, 0);
+		return row;
+	}
+};
+
 struct UserModel {
 	int id;
 	string username;

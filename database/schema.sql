@@ -71,7 +71,20 @@ CREATE TABLE IF NOT EXISTS "sharedlist_tracks" (
 	id integer primary key autoincrement,
 	sharedlist_id integer not null,
 	origin_id text not null,
+	position integer not null default 0,
 	unique(sharedlist_id, origin_id)
+);
+CREATE TABLE IF NOT EXISTS "sharedlist_members" (
+	id integer primary key autoincrement,
+	sharedlist_id integer not null,
+	user_id integer not null,
+	role text not null default 'member' check (role in ('owner', 'member')),
+	joined_at datetime default current_timestamp,
+	unique(sharedlist_id, user_id),
+	foreign key (sharedlist_id) references sharedlists(id) on delete cascade,
+	foreign key (user_id) references users(id) on delete cascade
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_token ON sessions(session_token);
+CREATE INDEX IF NOT EXISTS idx_sharedlist_tracks_position ON sharedlist_tracks(sharedlist_id, position);
+CREATE INDEX IF NOT EXISTS idx_sharedlist_members_user ON sharedlist_members(user_id);

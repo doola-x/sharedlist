@@ -23,7 +23,7 @@ void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 		}
 
 		int sharedlist_id = stoi(req.url_params.get("sharedlist_id"));
-		if (!ctx.sharedlist_->isOwner(sharedlist_id, ctx.user_id)) {
+		if (!ctx.sharedlist_->isMember(sharedlist_id, ctx.user_id)) {
 			crow::json::wvalue err;
 			err["error"] = "forbidden";
 			return crow::response(403, err);
@@ -66,7 +66,7 @@ void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 		}
 
 		int sharedlist_id = stoi(req.url_params.get("sharedlist_id"));
-		if (!ctx.sharedlist_->isOwner(sharedlist_id, ctx.user_id)) {
+		if (!ctx.sharedlist_->isMember(sharedlist_id, ctx.user_id)) {
 			res["error"] = "forbidden";
 			return crow::response(403, res);
 		}
