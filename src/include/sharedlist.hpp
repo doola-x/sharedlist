@@ -69,8 +69,11 @@ public:
 	// catalog
 	vector<SharedlistTrackModel> searchSpotify(const string& user_token, const string& query, int limit) const;
 	static vector<SharedlistTrackModel> parseSpotifySearch(const string& body);
-	optional<TrackModel> getTrack(const string& origin_id) const;
+	optional<TrackModel> getTrack(const string& track_key) const;
 	unordered_set<string> trackIdsInList(int sharedlist_id) const;
+	// the user's country from their spotify profile, "" if unknown (picks the apple storefront)
+	string userCountry(int user_id) const;
+	int setAppleId(const string& track_key, const string& apple_id) const;
 	vector<ActionRecordModel> history(int sharedlist_id, long long since_id, int limit) const;
 	// applied content changes made by people (not sync), newest first, with who approved them
 	vector<ActivityModel> activity(int sharedlist_id, int limit) const;

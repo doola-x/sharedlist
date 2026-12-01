@@ -228,8 +228,9 @@ void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 	});
 
 	// search the signed-in user's own service (spotify for now). results are cached in tracks
-	// so they can be added. each result carries the best match found on other services in
-	// "matches" (none until another service is wired up). ?sharedlist_id= flags in_list.
+	// so they can be added; "id" is the track key to add. each result's "matches" holds the
+	// best match on other services: apple music by ISRC (same recording) or, failing that, by
+	// title / artist / duration ("fuzzy"). ?sharedlist_id= flags in_list.
 	CROW_ROUTE(app, "/search").methods("GET"_method)
 	([&](const crow::request& req) {
 		auto& ctx = app.get_context<ScopedRequest>(req);
@@ -258,10 +259,39 @@ void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 			return errorResponse(500, "could not cache search results");
 		}
 
+		// apple music: same recording by ISRC, else closest by title/artist/duration
+		auto& apple = *app.get_middleware<ScopedRequest>().apple;
+		vector<optional<TrackMatch>> apple_matches(tracks.size());
+		if (apple.configured() && !tracks.empty()) {
+			string dev_token = apple.developerToken();
+			if (!dev_token.empty()) {
+				string storefront = ctx.sharedlist_->userCountry(ctx.user_id);
+				if (storefront.empty()) storefront = apple.fallbackStorefront();
+				vector<MatchQuery> queries;
+				for (auto& t : tracks) {
+					string artists;
+					for (size_t i = 0; i < t.artists.size(); i++) artists += (i ? ", " : "") + t.artists[i];
+					queries.push_back({t.isrc, t.name, artists, t.duration_ms});
+				}
+				auto& http = *app.get_middleware<ScopedRequest>().http;
+				apple_matches = AppleMusic::match(queries, storefront, [&](const string& url) {
+					return http.request(url, "GET", "", "", "", dev_token);
+				});
+				// only same-recording matches are facts worth keeping; fuzzy ones are suggestions
+				for (size_t i = 0; i < tracks.size(); i++) {
+					if (apple_matches[i] && apple_matches[i]->method == "isrc") {
+						ctx.sharedlist_->setAppleId(tracks[i].key(), apple_matches[i]->song.id);
+					}
+				}
+			}
+		}
+
 		vector<crow::json::wvalue> items;
-		for (auto& t : tracks) {
+		for (size_t i = 0; i < tracks.size(); i++) {
+			auto& t = tracks[i];
 			crow::json::wvalue item;
-			item["id"] = t.id;
+			item["id"] = t.key();
+			item["spotify_id"] = t.id;
 			item["service"] = "spotify";
 			item["name"] = t.name;
 			string artists;
@@ -272,8 +302,23 @@ void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 			item["duration_ms"] = t.duration_ms;
 			item["explicit"] = t.explicit_;
 			item["isrc"] = t.isrc;
-			item["in_list"] = in_list.count(t.id) > 0;
-			item["matches"] = crow::json::wvalue::list();
+			item["in_list"] = in_list.count(t.key()) > 0;
+			vector<crow::json::wvalue> matches;
+			if (apple_matches[i]) {
+				const auto& m = *apple_matches[i];
+				crow::json::wvalue j;
+				j["service"] = "apple";
+				j["id"] = m.song.id;
+				j["name"] = m.song.name;
+				j["artists"] = m.song.artists;
+				j["album"] = m.song.album;
+				j["url"] = m.song.url;
+				j["image_url"] = m.song.image_url;
+				j["method"] = m.method;
+				j["score"] = m.score;
+				matches.push_back(std::move(j));
+			}
+			item["matches"] = crow::json::wvalue(std::move(matches));
 			items.push_back(std::move(item));
 		}
 		crow::json::wvalue res;

@@ -26,7 +26,9 @@ int main(int argc, char** argv) {
 	db.open();
 	db.execute(schema.str());
 	db.execute("insert into users (id, username, hashword, salt) values (1,'alice','',''),(2,'bob','',''),(3,'carol','','')");
-	db.execute("insert into tracks (origin_id, name) values ('t1','one'),('t2','two'),('t3','three'),('t4','four')");
+	// tracks without an ISRC are keyed "spotify:<id>"; the helpers below add / strip that prefix
+	db.execute("insert into tracks (track_key, spotify_id, name) values ('spotify:t1','t1','one'),('spotify:t2','t2','two'),"
+		"('spotify:t3','t3','three'),('spotify:t4','t4','four')");
 
 	HttpClient http;
 	Sharedlist sl(&db, &http);
@@ -35,12 +37,13 @@ int main(int argc, char** argv) {
 	auto order = [&](int id) {
 		vector<string> v;
 		for (auto& r : db.query<StringModel>(
-				"select origin_id from sharedlist_tracks where sharedlist_id = ? order by position", {id}))
-			v.push_back(r.value);
+				"select track_key from sharedlist_tracks where sharedlist_id = ? order by position", {id}))
+			v.push_back(r.value.rfind("spotify:", 0) == 0 ? r.value.substr(8) : r.value);
 		return join(v);
 	};
 	auto act = [](ActionKind k, const string& track = "", int pos = -1) {
-		Action a; a.kind = k; a.track_id = track; a.position = pos; return a;
+		Action a; a.kind = k; a.track_id = track.empty() || track.find(':') != string::npos ? track : "spotify:" + track;
+		a.position = pos; return a;
 	};
 	auto member = [](ActionKind k, int user, const string& role = "") {
 		Action a; a.kind = k; a.user_id = user; a.new_value = role; return a;
@@ -196,6 +199,21 @@ int main(int argc, char** argv) {
 	CHECK(mine.size() == 1 && mine[0].id == id && mine[0].role == "viewer" && mine[0].track_count == 3);
 	CHECK(sl.getMemberSharedlists(CAROL).empty());
 
+	// track keys: one recording, one track. two spotify releases sharing an ISRC become one
+	// list entry; the first release's spotify id stays the playable one.
+	CHECK(trackKey("usabc1234567", "spotify", "x") == "isrc:USABC1234567");
+	CHECK(trackKey("", "spotify", "x") == "spotify:x");
+	int id2 = sl.createSharedlist(ALICE, "spotify", "pl2");
+	vector<SharedlistTrackModel> releases(3);
+	releases[0].id = "single"; releases[0].isrc = "USABC1234567"; releases[0].name = "hit";
+	releases[1].id = "album";  releases[1].isrc = "usabc1234567"; releases[1].name = "hit";
+	releases[2].id = "other";  releases[2].isrc = "GBXYZ0000001"; releases[2].name = "b-side";
+	CHECK(sl.addSharedlistTracks(releases) == 0);
+	CHECK(sl.syncSharedlistTracks(releases, id2, ALICE) == 0);
+	CHECK(order(id2) == "isrc:USABC1234567,isrc:GBXYZ0000001");
+	auto hit = db.query<StringModel>("select spotify_id from tracks where track_key = 'isrc:USABC1234567'", {});
+	CHECK(!hit.empty() && hit[0].value == "single");
+
 	// spotify search parsing: skips null items, keeps isrc
 	auto found = Sharedlist::parseSpotifySearch(R"({"tracks":{"items":[
 		{"id":"s1","name":"song","duration_ms":1000,"explicit":true,
@@ -203,7 +221,7 @@ int main(int argc, char** argv) {
 		 "artists":[{"name":"x"},{"name":"y"}],"external_ids":{"isrc":"USABC1234567"}},
 		null]}})");
 	CHECK(found.size() == 1);
-	CHECK(!found.empty() && found[0].id == "s1" && found[0].isrc == "USABC1234567" && found[0].artists.size() == 2
+	CHECK(!found.empty() && found[0].id == "s1" && found[0].key() == "isrc:USABC1234567" && found[0].artists.size() == 2
 		&& found[0].image_url == "http://img" && found[0].explicit_);
 	CHECK(Sharedlist::parseSpotifySearch("{\"error\":{\"status\":401}}").empty());
 	CHECK(Sharedlist::parseSpotifySearch("not json").empty());

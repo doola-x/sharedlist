@@ -5,6 +5,7 @@
 #include "sharedlist.hpp"
 #include "http_client.hpp"
 #include "connection_pool.hpp"
+#include "apple_music.hpp"
 #include <memory>
 
 using namespace std;
@@ -13,11 +14,13 @@ struct ScopedRequest {
     std::shared_ptr<ConnectionPool> connPool;
     std::shared_ptr<Crypto> crypto;
     std::shared_ptr<HttpClient> http;
+    std::shared_ptr<AppleMusic> apple; // catalog matching; a no-op unless APPLE_MUSIC_* is set
 
     explicit ScopedRequest() {
         connPool = make_shared<ConnectionPool>();
         crypto = make_shared<Crypto>();
         http = make_shared<HttpClient>();
+        apple = make_shared<AppleMusic>(AppleMusic::configFromEnv());
     }
 
     struct context {

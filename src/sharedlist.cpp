@@ -5,7 +5,8 @@
 
 using namespace std;
 
-const string SPOTIFY_BASE_URL = "https://api.spotify.com/v1/";
+// SPOTIFY_API_BASE overrides the endpoint (tests point it at a fake upstream)
+static const string SPOTIFY_BASE_URL = getenv("SPOTIFY_API_BASE") ? getenv("SPOTIFY_API_BASE") : "https://api.spotify.com/v1/";
 
 Sharedlist::Sharedlist(const Database* _db, const HttpClient* _http) : db(_db), http(_http) {}
 
@@ -125,9 +126,12 @@ int Sharedlist::saveSharedlistMeta(int sharedlist_id, const SharedlistMetaModel&
 
 int Sharedlist::addSharedlistTracks(const vector<SharedlistTrackModel>& tracks_vec) const {
 	// upsert so tracks cached before the metadata columns existed get backfilled
-	const string sql = "insert into tracks (origin_id, spotify_id, name, artists, album, album_id, duration_ms, image_url, explicit, release_date, isrc)"
+	// keyed by recording (ISRC). two spotify releases of one recording share a row; the first
+	// spotify id seen stays as the playable one.
+	const string sql = "insert into tracks (track_key, spotify_id, name, artists, album, album_id, duration_ms, image_url, explicit, release_date, isrc)"
 		" values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-		" on conflict(origin_id) do update set name = excluded.name, artists = excluded.artists, album = excluded.album,"
+		" on conflict(track_key) do update set spotify_id = coalesce(nullif(tracks.spotify_id, ''), excluded.spotify_id),"
+		" name = excluded.name, artists = excluded.artists, album = excluded.album,"
 		" album_id = excluded.album_id, duration_ms = excluded.duration_ms, image_url = excluded.image_url,"
 		" explicit = excluded.explicit, release_date = excluded.release_date,"
 		" isrc = coalesce(nullif(excluded.isrc, ''), tracks.isrc)";
@@ -140,7 +144,7 @@ int Sharedlist::addSharedlistTracks(const vector<SharedlistTrackModel>& tracks_v
 			if (i > 0) artists_str += ", ";
 			artists_str += track.artists[i];
 		}
-		DbParams params = {track.id, track.id, track.name, artists_str, track.album, track.albumId,
+		DbParams params = {track.key(), track.id, track.name, artists_str, track.album, track.albumId,
 			static_cast<int64_t>(track.duration_ms), track.image_url, static_cast<int>(track.explicit_), track.release_date,
 			track.isrc};
 		if (db->prepareStatement(sql, params) == 1) failed++;
@@ -260,7 +264,7 @@ bool Sharedlist::getSharedlistInfo(int sharedlist_id, SharedlistInfoModel& info)
 		"select coalesce(sp.display_name, u.username), coalesce(sl.created_at, ''), sl.origin_type, sl.origin_id,"
 		" (select count(*) from sharedlist_tracks st where st.sharedlist_id = sl.id),"
 		" (select coalesce(sum(t.duration_ms), 0) from sharedlist_tracks st"
-		"  join tracks t on t.origin_id = st.origin_id where st.sharedlist_id = sl.id),"
+		"  join tracks t on t.track_key = st.track_key where st.sharedlist_id = sl.id),"
 		" coalesce(sl.name, ''), coalesce(sl.description, ''), coalesce(sl.image_url, ''), coalesce(sl.origin_owner, '')"
 		" from sharedlists sl join users u on u.id = sl.owner_id"
 		" left join spotify_profiles sp on sp.user_id = sl.owner_id where sl.id = ?";
@@ -276,7 +280,7 @@ vector<TrackModel> Sharedlist::getSharedlistTracks(int sharedlist_id, int offset
 		"select t.name, t.artists, t.album, t.spotify_id,"
 		" coalesce(t.duration_ms, 0), coalesce(t.image_url, ''), coalesce(t.explicit, 0)"
 		" from tracks t"
-		" join sharedlist_tracks st on st.origin_id = t.origin_id"
+		" join sharedlist_tracks st on st.track_key = t.track_key"
 		" where st.sharedlist_id = ? order by st.position, st.id"
 		" limit ? offset ?";
 	DbParams params = {sharedlist_id, limit + 1, offset};
@@ -285,7 +289,7 @@ vector<TrackModel> Sharedlist::getSharedlistTracks(int sharedlist_id, int offset
 
 static vector<string> loadOrder(const Database* db, int sharedlist_id) {
 	auto rows = db->query<StringModel>(
-		"select origin_id from sharedlist_tracks where sharedlist_id = ? order by position, id", {sharedlist_id});
+		"select track_key from sharedlist_tracks where sharedlist_id = ? order by position, id", {sharedlist_id});
 	vector<string> order;
 	order.reserve(rows.size());
 	for (auto& r : rows) order.push_back(std::move(r.value));
@@ -300,7 +304,8 @@ int Sharedlist::syncSharedlistTracks(const vector<SharedlistTrackModel>& tracks_
 	unordered_set<string> want;
 	vector<string> want_order;
 	for (auto& t : tracks_vec) {
-		if (want.insert(t.id).second) want_order.push_back(t.id);
+		string key = t.key();
+		if (want.insert(key).second) want_order.push_back(key);
 	}
 
 	vector<Action> batch;
@@ -392,7 +397,7 @@ Sharedlist::ApplyResult Sharedlist::applyAs(int list_id, int actor_id, string ro
 		} else switch (a.kind) {
 		case ActionKind::AddTrack: {
 			load();
-			if (scalarString(db, "select origin_id from tracks where origin_id = ?", {a.track_id}).empty()) {
+			if (scalarString(db, "select track_key from tracks where track_key = ?", {a.track_id}).empty()) {
 				reason = "unknown track";
 			} else if (have.count(a.track_id)) {
 				reason = "already in list";
@@ -514,7 +519,7 @@ Sharedlist::ApplyResult Sharedlist::applyAs(int list_id, int actor_id, string ro
 	if (!fail && dirty) {
 		exec("delete from sharedlist_tracks where sharedlist_id = ?", {list_id});
 		for (size_t i = 0; i < order.size() && !fail; i++) {
-			exec("insert into sharedlist_tracks (sharedlist_id, origin_id, position) values (?, ?, ?)",
+			exec("insert into sharedlist_tracks (sharedlist_id, track_key, position) values (?, ?, ?)",
 				{list_id, order[i], static_cast<int>(i)});
 		}
 	}
@@ -643,11 +648,11 @@ vector<SharedlistTrackModel> Sharedlist::searchSpotify(const string& user_token,
 	return parseSpotifySearch(http->request(url, "GET", "", "", "", user_token));
 }
 
-optional<TrackModel> Sharedlist::getTrack(const string& origin_id) const {
+optional<TrackModel> Sharedlist::getTrack(const string& track_key) const {
 	auto rows = db->query<TrackModel>(
 		"select coalesce(name, ''), coalesce(artists, ''), coalesce(album, ''), coalesce(spotify_id, ''),"
 		" coalesce(duration_ms, 0), coalesce(image_url, ''), coalesce(explicit, 0)"
-		" from tracks where origin_id = ?", {origin_id});
+		" from tracks where track_key = ?", {track_key});
 	if (rows.empty()) return nullopt;
 	return rows[0];
 }
@@ -655,4 +660,12 @@ optional<TrackModel> Sharedlist::getTrack(const string& origin_id) const {
 unordered_set<string> Sharedlist::trackIdsInList(int list_id) const {
 	auto order = loadOrder(db, list_id);
 	return unordered_set<string>(order.begin(), order.end());
+}
+
+string Sharedlist::userCountry(int user_id) const {
+	return scalarString(db, "select coalesce(country, '') from spotify_profiles where user_id = ?", {user_id});
+}
+
+int Sharedlist::setAppleId(const string& track_key, const string& apple_id) const {
+	return db->prepareStatement("update tracks set apple_id = ? where track_key = ?", {apple_id, track_key});
 }

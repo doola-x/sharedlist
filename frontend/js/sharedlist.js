@@ -280,11 +280,23 @@ function renderSearchResult(sharedlistId, t) {
 	sub.className = 'result_sub';
 	sub.textContent = [t.artists, t.album].filter(Boolean).join(' · ');
 	text.append(name, sub);
-	// best match the service found on each other service
+	// best match found on each other service: "isrc" is the same recording, "fuzzy" the closest
 	(t.matches || []).forEach(m => {
 		const match = document.createElement('div');
 		match.className = 'result_match';
-		match.textContent = `best match on ${SERVICE_NAMES[m.service] || m.service}: ${m.name} · ${m.artists}`;
+		const service = SERVICE_NAMES[m.service] || m.service;
+		match.append(m.method === 'isrc' ? `on ${service}: ` : `closest on ${service}: `);
+		const label = `${m.name} · ${m.artists}`;
+		if (m.url) {
+			const a = document.createElement('a');
+			a.href = m.url;
+			a.target = '_blank';
+			a.rel = 'noopener';
+			a.textContent = label;
+			match.appendChild(a);
+		} else {
+			match.append(label);
+		}
 		text.appendChild(match);
 	});
 	li.appendChild(text);

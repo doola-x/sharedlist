@@ -10,6 +10,17 @@ inline string jsonString(const crow::json::rvalue& obj, const char* key) {
 	return obj[key].s();
 }
 
+// a recording's identity across services: "isrc:<ISRC>" when the ISRC is known (the same
+// recording on spotify and apple music shares it), otherwise "<service>:<that service's id>".
+inline string trackKey(const string& isrc, const string& service, const string& service_id) {
+	if (!isrc.empty()) {
+		string up = isrc;
+		for (auto& c : up) c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
+		return "isrc:" + up;
+	}
+	return service + ":" + service_id;
+}
+
 inline string firstImageUrl(const crow::json::rvalue& obj) {
 	if (!obj.has("images") || obj["images"].t() != crow::json::type::List || obj["images"].size() == 0) return "";
 	return jsonString(obj["images"][0], "url");
@@ -215,6 +226,9 @@ struct SharedlistTrackModel {
     bool explicit_ = false;
     string release_date;
     string isrc; // international recording code: the cross-service match key
+
+    // this spotify track's key in our tracks table
+    string key() const { return trackKey(isrc, "spotify", id); }
 
     static SharedlistTrackModel fromJson(const crow::json::rvalue& item) {
             SharedlistTrackModel track;

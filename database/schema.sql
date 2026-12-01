@@ -43,9 +43,11 @@ CREATE TABLE IF NOT EXISTS "sharedlists" (
 	snapshot_id text,
 	unique(owner_id, origin_id)
 );
+-- one row per recording. track_key is "isrc:<ISRC>" when known (shared across services),
+-- else "<service>:<id>". spotify_id / apple_id are each service's id for it.
 CREATE TABLE IF NOT EXISTS "tracks" (
 	id integer primary key,
-	origin_id text unique,
+	track_key text not null unique,
 	spotify_id text,
 	apple_id text,
 	name text,
@@ -71,9 +73,9 @@ CREATE TABLE IF NOT EXISTS "spotify_profiles" (
 CREATE TABLE IF NOT EXISTS "sharedlist_tracks" (
 	id integer primary key autoincrement,
 	sharedlist_id integer not null,
-	origin_id text not null,
+	track_key text not null,
 	position integer not null default 0,
-	unique(sharedlist_id, origin_id)
+	unique(sharedlist_id, track_key)
 );
 -- who can see/edit a list. exactly one 'owner' row per list (owner_id on sharedlists mirrors it)
 CREATE TABLE IF NOT EXISTS "sharedlist_members" (

@@ -945,3 +945,11 @@ components css
   max-height: calc((100vh - 320px) / 2);
   overflow-y: auto;
 }
+
+.result_match a {
+  color: slategray;
+}
+
+.result_match a:hover {
+  color: black;
+}
