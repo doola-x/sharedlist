@@ -696,3 +696,21 @@ components css
   color: slategray;
   margin-top: 4px;
 }
+
+/* roles: owner picks editor / viewer per member and per invite */
+.invite_row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.member_role_select,
+.invite_role {
+  font-family: "Press Start 2P", system-ui;
+  font-size: 9px;
+  border: 2px solid black;
+  border-radius: 2px;
+  background: transparent;
+  padding: 2px;
+  cursor: pointer;
+}

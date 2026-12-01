@@ -1,7 +1,6 @@
 #include <iostream>
 #include <thread>
 #include <chrono>
-#include <cstring>
 #include "include/sharedlist_routes.hpp"
 #include "data_types.hpp"
 
@@ -13,26 +12,215 @@ static int64_t nowSeconds() {
 	return chrono::duration_cast<chrono::seconds>(chrono::system_clock::now().time_since_epoch()).count();
 }
 
+static crow::json::wvalue memberJson(const MemberModel& m) {
+	crow::json::wvalue j;
+	j["user_id"] = m.user_id;
+	j["username"] = m.username;
+	j["name"] = m.name;
+	j["image_url"] = m.image_url;
+	j["role"] = m.role;
+	j["added_at"] = m.added_at;
+	return j;
+}
+
+static crow::response applyResponse(const Sharedlist::ApplyResult& r) {
+	crow::json::wvalue res;
+	if (!r.ok) {
+		res["error"] = r.error;
+		return crow::response(r.http, res);
+	}
+	vector<crow::json::wvalue> results;
+	for (auto& a : r.results) {
+		crow::json::wvalue item;
+		item["id"] = a.id;
+		item["kind"] = kindName(a.kind);
+		item["status"] = a.status;
+		item["reason"] = a.reason;
+		results.push_back(std::move(item));
+	}
+	res["status"] = "success";
+	res["batch_id"] = r.batch_id;
+	res["results"] = crow::json::wvalue(std::move(results));
+	return crow::response(200, res);
+}
+
 static crow::response errorResponse(int code, const string& msg) {
 	crow::json::wvalue err;
 	err["error"] = msg;
 	return crow::response(code, err);
 }
 
-// parses a positive int query param, -1 if missing or malformed
-static int intParam(const crow::request& req, const char* name) {
-	const char* raw = req.url_params.get(name);
-	if (!raw) return -1;
-	try {
-		size_t used = 0;
-		int v = stoi(raw, &used);
-		return used == strlen(raw) && v >= 0 ? v : -1;
-	} catch (...) {
-		return -1;
-	}
-}
-
 void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
+
+	// GET  ?since=<action id>&limit=  -> the log, oldest first
+	// POST {"actions":[{"kind":"add_track","track_id":"..","position":0}, ...]} -> one batch
+	CROW_ROUTE(app, "/sharedlist/<int>/actions").methods("GET"_method, "POST"_method)
+	([&](const crow::request& req, int sharedlist_id) {
+		auto& ctx = app.get_context<ScopedRequest>(req);
+		if (ctx.user_id < 0) return errorResponse(401, "not signed in");
+
+		if (req.method == "GET"_method) {
+			if (ctx.sharedlist_->roleOf(sharedlist_id, ctx.user_id).empty()) return errorResponse(403, "forbidden");
+			long long since = req.url_params.get("since") ? stoll(req.url_params.get("since")) : 0;
+			int limit = req.url_params.get("limit") ? stoi(req.url_params.get("limit")) : 100;
+			limit = max(1, min(limit, 500));
+
+			vector<crow::json::wvalue> items;
+			for (auto& r : ctx.sharedlist_->history(sharedlist_id, since, limit)) {
+				crow::json::wvalue item;
+				item["id"] = r.id;
+				item["batch_id"] = r.batch_id;
+				item["actor"] = r.actor;
+				item["kind"] = r.kind;
+				item["payload"] = crow::json::wvalue(crow::json::load(r.payload));
+				item["status"] = r.status;
+				item["reason"] = r.reason;
+				item["created_at"] = r.created_at;
+				items.push_back(std::move(item));
+			}
+			crow::json::wvalue res;
+			res["items"] = crow::json::wvalue(std::move(items));
+			return crow::response(200, res);
+		}
+
+		auto body = crow::json::load(req.body);
+		if (!body || !body.has("actions") || body["actions"].t() != crow::json::type::List) {
+			return errorResponse(400, "expected {\"actions\": [...]}");
+		}
+		vector<Action> actions;
+		for (auto& entry : body["actions"]) {
+			auto a = Action::fromKindAndJson(jsonString(entry, "kind"), entry);
+			if (!a) return errorResponse(400, "bad action: " + jsonString(entry, "kind"));
+			actions.push_back(std::move(*a));
+		}
+		return applyResponse(ctx.sharedlist_->apply(sharedlist_id, ctx.user_id, std::move(actions)));
+	});
+
+	// membership. owner adds anyone by username; thin wrappers over add_member /
+	// change_role / remove_member so they land in the same log.
+	//   GET                              -> members
+	//   POST   {"username","role"}       -> add_member    (owner)
+	//   PATCH  {"username","role"}       -> change_role   (owner)
+	//   DELETE {"username"}              -> remove_member (owner, or yourself to leave)
+	// POST/PATCH/DELETE also accept {"user_id"} in place of "username".
+	CROW_ROUTE(app, "/sharedlist/<int>/members").methods("GET"_method, "POST"_method, "PATCH"_method, "DELETE"_method)
+	([&](const crow::request& req, int sharedlist_id) {
+		auto& ctx = app.get_context<ScopedRequest>(req);
+		if (ctx.user_id < 0) return errorResponse(401, "not signed in");
+
+		if (req.method == "GET"_method) {
+			if (ctx.sharedlist_->roleOf(sharedlist_id, ctx.user_id).empty()) return errorResponse(403, "forbidden");
+			vector<crow::json::wvalue> members;
+			for (auto& m : ctx.sharedlist_->getMembers(sharedlist_id)) members.push_back(memberJson(m));
+			crow::json::wvalue res;
+			res["members"] = crow::json::wvalue(std::move(members));
+			return crow::response(200, res);
+		}
+
+		auto body = crow::json::load(req.body);
+		if (!body) return errorResponse(400, "missing username or user_id");
+		int target_id = -1;
+		if (body.has("user_id") && body["user_id"].t() == crow::json::type::Number) {
+			target_id = static_cast<int>(body["user_id"].i());
+		} else {
+			string username = jsonString(body, "username");
+			if (username.empty()) return errorResponse(400, "missing username or user_id");
+			target_id = ctx.sharedlist_->findUserId(username);
+			if (target_id < 0) return errorResponse(404, "no such user");
+		}
+
+		Action a;
+		a.user_id = target_id;
+		if (req.method == "DELETE"_method) {
+			a.kind = ActionKind::RemoveMember;
+		} else {
+			a.kind = req.method == "POST"_method ? ActionKind::AddMember : ActionKind::ChangeRole;
+			a.new_value = jsonString(body, "role");
+		}
+
+		auto result = ctx.sharedlist_->apply(sharedlist_id, ctx.user_id, {a});
+		// a single-action batch that was rejected is a client error, not a 200
+		if (result.ok && result.results.size() == 1 && result.results[0].status == "rejected") {
+			return errorResponse(409, result.results[0].reason);
+		}
+		return applyResponse(result);
+	});
+
+	// owner creates a multi-use invite link: POST {"role": "editor" | "viewer"} (default editor).
+	// expires after INVITE_TTL_SECONDS. DELETE revokes every outstanding invite for the list.
+	CROW_ROUTE(app, "/sharedlist/<int>/invites").methods("POST"_method, "DELETE"_method)
+	([&](const crow::request& req, int sharedlist_id) {
+		auto& ctx = app.get_context<ScopedRequest>(req);
+		if (ctx.user_id < 0) return errorResponse(401, "not signed in");
+		if (ctx.sharedlist_->roleOf(sharedlist_id, ctx.user_id) != "owner") return errorResponse(403, "forbidden");
+
+		if (req.method == "DELETE"_method) {
+			if (ctx.sharedlist_->revokeInvites(sharedlist_id) != 0) return errorResponse(500, "could not revoke invites");
+			crow::json::wvalue res;
+			res["status"] = "success";
+			return crow::response(200, res);
+		}
+
+		auto body = crow::json::load(req.body);
+		string role = body ? jsonString(body, "role") : "";
+		if (role.empty()) role = "editor";
+		if (!isAssignableRole(role)) return errorResponse(400, "invalid role");
+
+		string token = app.get_middleware<ScopedRequest>().crypto->generateSalt(16);
+		if (token == "!err!") return errorResponse(500, "could not create invite");
+		int64_t expires_at = nowSeconds() + INVITE_TTL_SECONDS;
+		if (ctx.sharedlist_->createInvite(sharedlist_id, ctx.user_id, token, role, expires_at) != 0) {
+			return errorResponse(500, "could not create invite");
+		}
+
+		crow::json::wvalue res;
+		res["token"] = token;
+		res["role"] = role;
+		res["expires_at"] = expires_at;
+		return crow::response(200, res);
+	});
+
+	// any signed-in user with a valid token joins with the invite's role
+	CROW_ROUTE(app, "/sharedlist_join").methods("POST"_method)
+	([&](const crow::request& req) {
+		auto& ctx = app.get_context<ScopedRequest>(req);
+		if (ctx.user_id < 0) return errorResponse(401, "not signed in");
+
+		auto body = crow::json::load(req.body);
+		string token = body ? jsonString(body, "token") : "";
+		if (token.empty()) return errorResponse(400, "missing params");
+
+		auto joined = ctx.sharedlist_->joinByInvite(token, ctx.user_id, nowSeconds());
+		if (joined.sharedlist_id < 0) return errorResponse(404, "invite is invalid or expired");
+
+		crow::json::wvalue res;
+		res["sharedlist_id"] = joined.sharedlist_id;
+		res["role"] = joined.role;
+		res["already_member"] = joined.already_member;
+		return crow::response(200, res);
+	});
+
+	// every sharedlist the signed-in user belongs to
+	CROW_ROUTE(app, "/sharedlists").methods("GET"_method)
+	([&](const crow::request& req) {
+		auto& ctx = app.get_context<ScopedRequest>(req);
+		if (ctx.user_id < 0) return errorResponse(401, "not signed in");
+
+		vector<crow::json::wvalue> items;
+		for (auto& s : ctx.sharedlist_->getMemberSharedlists(ctx.user_id)) {
+			crow::json::wvalue item;
+			item["id"] = s.id;
+			item["name"] = s.name;
+			item["image_url"] = s.image_url;
+			item["role"] = s.role;
+			item["owner"] = s.owner;
+			item["track_count"] = s.track_count;
+			items.push_back(std::move(item));
+		}
+		crow::json::wvalue res;
+		res["items"] = crow::json::wvalue(std::move(items));
+		return crow::response(200, res);
+	});
 
 	CROW_ROUTE(app, "/sharedlist").methods("GET"_method)
 	([&](const crow::request& req) {
@@ -50,7 +238,7 @@ void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 		}
 
 		int sharedlist_id = stoi(req.url_params.get("sharedlist_id"));
-		if (!ctx.sharedlist_->isMember(sharedlist_id, ctx.user_id)) {
+		if (ctx.sharedlist_->roleOf(sharedlist_id, ctx.user_id).empty()) {
 			crow::json::wvalue err;
 			err["error"] = "forbidden";
 			return crow::response(403, err);
@@ -93,7 +281,8 @@ void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 		}
 
 		int sharedlist_id = stoi(req.url_params.get("sharedlist_id"));
-		if (!ctx.sharedlist_->isMember(sharedlist_id, ctx.user_id)) {
+		string role = ctx.sharedlist_->roleOf(sharedlist_id, ctx.user_id);
+		if (role.empty()) {
 			res["error"] = "forbidden";
 			return crow::response(403, res);
 		}
@@ -124,6 +313,10 @@ void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 		res["description"] = info.description;
 		res["image_url"] = info.image_url;
 		res["origin_owner"] = info.origin_owner;
+		res["role"] = role;
+		vector<crow::json::wvalue> members;
+		for (auto& m : ctx.sharedlist_->getMembers(sharedlist_id)) members.push_back(memberJson(m));
+		res["members"] = crow::json::wvalue(std::move(members));
 		return crow::response(200, res);
 	});
 
@@ -159,7 +352,7 @@ void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 			return crow::response(400, res);
 
 		}
-		ctx.sharedlist_->syncSharedlistTracks(tracks, sharedlist_id);
+		ctx.sharedlist_->syncSharedlistTracks(tracks, sharedlist_id, fetched_user.id);
 
 		// best effort: cache name / cover / owner now so page loads never need the origin
 		SharedlistMetaModel meta;
@@ -169,131 +362,6 @@ void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 
 		res["status"] = "success";
 		res["sharedlist_id"] = sharedlist_id;
-		return crow::response(200, res);
-	});
-
-	CROW_ROUTE(app, "/sharedlists").methods("GET"_method)
-	([&](const crow::request& req) {
-		auto& ctx = app.get_context<ScopedRequest>(req);
-		if (ctx.user_id < 0) return errorResponse(401, "not signed in");
-
-		vector<crow::json::wvalue> items;
-		for (auto& s : ctx.sharedlist_->getMemberSharedlists(ctx.user_id)) {
-			crow::json::wvalue item;
-			item["id"] = s.id;
-			item["name"] = s.name;
-			item["image_url"] = s.image_url;
-			item["role"] = s.role;
-			item["owner"] = s.owner;
-			item["track_count"] = s.track_count;
-			items.push_back(std::move(item));
-		}
-		crow::json::wvalue res;
-		res["items"] = crow::json::wvalue(std::move(items));
-		return crow::response(200, res);
-	});
-
-	// owner creates a multi-use invite link that expires after INVITE_TTL_SECONDS
-	CROW_ROUTE(app, "/sharedlist_invite").methods("POST"_method)
-	([&](const crow::request& req) {
-		auto& ctx = app.get_context<ScopedRequest>(req);
-		if (ctx.user_id < 0) return errorResponse(401, "not signed in");
-
-		auto body = crow::json::load(req.body);
-		if (!body || !body.has("sharedlist_id") || body["sharedlist_id"].t() != crow::json::type::Number) {
-			return errorResponse(400, "missing params");
-		}
-		int sharedlist_id = static_cast<int>(body["sharedlist_id"].i());
-		if (!ctx.sharedlist_->isOwner(sharedlist_id, ctx.user_id)) return errorResponse(403, "forbidden");
-
-		string token = app.get_middleware<ScopedRequest>().crypto->generateSalt(16);
-		if (token == "!err!") return errorResponse(500, "could not create invite");
-		int64_t expires_at = nowSeconds() + INVITE_TTL_SECONDS;
-		if (ctx.sharedlist_->createInvite(sharedlist_id, ctx.user_id, token, expires_at) != 0) {
-			return errorResponse(500, "could not create invite");
-		}
-
-		crow::json::wvalue res;
-		res["token"] = token;
-		res["expires_at"] = expires_at;
-		return crow::response(200, res);
-	});
-
-	// owner revokes every outstanding invite for a sharedlist
-	CROW_ROUTE(app, "/sharedlist_invite").methods("DELETE"_method)
-	([&](const crow::request& req) {
-		auto& ctx = app.get_context<ScopedRequest>(req);
-		if (ctx.user_id < 0) return errorResponse(401, "not signed in");
-
-		int sharedlist_id = intParam(req, "sharedlist_id");
-		if (sharedlist_id < 0) return errorResponse(400, "missing params");
-		if (!ctx.sharedlist_->isOwner(sharedlist_id, ctx.user_id)) return errorResponse(403, "forbidden");
-		if (ctx.sharedlist_->revokeInvites(sharedlist_id) != 0) return errorResponse(500, "could not revoke invites");
-
-		crow::json::wvalue res;
-		res["status"] = "success";
-		return crow::response(200, res);
-	});
-
-	CROW_ROUTE(app, "/sharedlist_join").methods("POST"_method)
-	([&](const crow::request& req) {
-		auto& ctx = app.get_context<ScopedRequest>(req);
-		if (ctx.user_id < 0) return errorResponse(401, "not signed in");
-
-		auto body = crow::json::load(req.body);
-		string token = body ? jsonString(body, "token") : "";
-		if (token.empty()) return errorResponse(400, "missing params");
-
-		int sharedlist_id = ctx.sharedlist_->joinByInvite(token, ctx.user_id, nowSeconds());
-		if (sharedlist_id < 0) return errorResponse(404, "invite is invalid or expired");
-
-		crow::json::wvalue res;
-		res["sharedlist_id"] = sharedlist_id;
-		return crow::response(200, res);
-	});
-
-	CROW_ROUTE(app, "/sharedlist_members").methods("GET"_method)
-	([&](const crow::request& req) {
-		auto& ctx = app.get_context<ScopedRequest>(req);
-		if (ctx.user_id < 0) return errorResponse(401, "not signed in");
-
-		int sharedlist_id = intParam(req, "sharedlist_id");
-		if (sharedlist_id < 0) return errorResponse(400, "missing params");
-		if (!ctx.sharedlist_->isMember(sharedlist_id, ctx.user_id)) return errorResponse(403, "forbidden");
-
-		vector<crow::json::wvalue> items;
-		for (auto& m : ctx.sharedlist_->getMembers(sharedlist_id)) {
-			crow::json::wvalue item;
-			item["user_id"] = m.user_id;
-			item["name"] = m.name;
-			item["image_url"] = m.image_url;
-			item["role"] = m.role;
-			item["joined_at"] = m.joined_at;
-			items.push_back(std::move(item));
-		}
-		crow::json::wvalue res;
-		res["items"] = crow::json::wvalue(std::move(items));
-		return crow::response(200, res);
-	});
-
-	// owner removes a member, or a member leaves (user_id = themselves). the owner can't be removed.
-	CROW_ROUTE(app, "/sharedlist_members").methods("DELETE"_method)
-	([&](const crow::request& req) {
-		auto& ctx = app.get_context<ScopedRequest>(req);
-		if (ctx.user_id < 0) return errorResponse(401, "not signed in");
-
-		int sharedlist_id = intParam(req, "sharedlist_id");
-		int user_id = intParam(req, "user_id");
-		if (sharedlist_id < 0 || user_id < 0) return errorResponse(400, "missing params");
-
-		bool is_owner = ctx.sharedlist_->isOwner(sharedlist_id, ctx.user_id);
-		if (!is_owner && user_id != ctx.user_id) return errorResponse(403, "forbidden");
-		if (!ctx.sharedlist_->isMember(sharedlist_id, user_id)) return errorResponse(404, "not a member");
-		if (ctx.sharedlist_->isOwner(sharedlist_id, user_id)) return errorResponse(400, "the owner can't be removed");
-		if (ctx.sharedlist_->removeMember(sharedlist_id, user_id) != 0) return errorResponse(500, "could not remove member");
-
-		crow::json::wvalue res;
-		res["status"] = "success";
 		return crow::response(200, res);
 	});
 

@@ -198,10 +198,10 @@ async function loadMembers(sharedlistId) {
 	const list = document.getElementById('member_list');
 	if (!list) return;
 	try {
-		const res = await fetch(`/api/sharedlist_members?sharedlist_id=${sharedlistId}`, { cache: 'no-store' });
+		const res = await fetch(`/api/sharedlist/${sharedlistId}/members`, { cache: 'no-store' });
 		if (res.status === 401) { handleUnauthorized(res); return; }
 		if (!res.ok) { list.textContent = 'could not load members'; return; }
-		const members = (await res.json()).items || [];
+		const members = (await res.json()).members || [];
 		const me = currentUser ? currentUser.id : -1;
 		const amOwner = members.some(m => m.user_id === me && m.role === 'owner');
 
@@ -220,12 +220,17 @@ async function loadMembers(sharedlistId) {
 			name.className = 'member_name';
 			name.textContent = m.name + (m.user_id === me ? ' (you)' : '');
 			li.appendChild(name);
-			if (m.role === 'owner') {
+			if (m.role === 'owner' || !amOwner) {
 				const tag = document.createElement('span');
 				tag.className = 'member_role';
-				tag.textContent = 'owner';
+				tag.textContent = m.role;
 				li.appendChild(tag);
-			} else if (amOwner) {
+			} else {
+				const select = document.createElement('select');
+				select.className = 'member_role_select';
+				['editor', 'viewer'].forEach(r => select.add(new Option(r, r, false, r === m.role)));
+				select.addEventListener('change', () => changeRole(sharedlistId, m.user_id, select.value));
+				li.appendChild(select);
 				const btn = document.createElement('button');
 				btn.className = 'member_remove';
 				btn.textContent = 'remove';
@@ -250,10 +255,11 @@ async function createInvite(sharedlistId) {
 	const input = document.getElementById('invite_link');
 	status.textContent = '';
 	try {
-		const res = await fetch('/api/sharedlist_invite', {
+		const role = document.getElementById('invite_role').value;
+		const res = await fetch(`/api/sharedlist/${sharedlistId}/invites`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ sharedlist_id: Number(sharedlistId) })
+			body: JSON.stringify({ role })
 		});
 		if (res.status === 401) { handleUnauthorized(res); return; }
 		if (!res.ok) { status.textContent = 'could not create an invite'; return; }
@@ -264,10 +270,10 @@ async function createInvite(sharedlistId) {
 		// clipboard needs a secure context; the field stays selectable either way
 		try {
 			await navigator.clipboard.writeText(input.value);
-			status.textContent = `copied! expires ${expires}`;
+			status.textContent = `copied! joins as ${data.role}, expires ${expires}`;
 		} catch (e) {
 			input.select();
-			status.textContent = `expires ${expires}`;
+			status.textContent = `joins as ${data.role}, expires ${expires}`;
 		}
 	} catch (err) {
 		console.error('Error creating invite:', err);
@@ -279,7 +285,7 @@ async function revokeInvites(sharedlistId) {
 	if (!confirm('revoke every invite link for this sharedlist? people who already joined stay members.')) return;
 	const status = document.getElementById('invite_status');
 	try {
-		const res = await fetch(`/api/sharedlist_invite?sharedlist_id=${sharedlistId}`, { method: 'DELETE' });
+		const res = await fetch(`/api/sharedlist/${sharedlistId}/invites`, { method: 'DELETE' });
 		if (res.status === 401) { handleUnauthorized(res); return; }
 		status.textContent = res.ok ? 'all invite links revoked' : 'could not revoke invites';
 		if (res.ok) {
@@ -293,20 +299,39 @@ async function revokeInvites(sharedlistId) {
 	}
 }
 
+// membership changes all go through /sharedlist/<id>/members and land in the action log
+async function memberRequest(sharedlistId, method, body) {
+	const res = await fetch(`/api/sharedlist/${sharedlistId}/members`, {
+		method,
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify(body)
+	});
+	if (res.status === 401) { handleUnauthorized(res); return false; }
+	if (!res.ok) {
+		const data = await res.json().catch(() => ({}));
+		alert(data.error || 'could not update members');
+		return false;
+	}
+	return true;
+}
+
 async function removeMember(sharedlistId, userId, leaving) {
 	try {
-		const res = await fetch(`/api/sharedlist_members?sharedlist_id=${sharedlistId}&user_id=${userId}`, { method: 'DELETE' });
-		if (res.status === 401) { handleUnauthorized(res); return; }
-		if (!res.ok) {
-			const body = await res.json().catch(() => ({}));
-			alert(body.error || 'could not remove member');
-			return;
-		}
+		if (!(await memberRequest(sharedlistId, 'DELETE', { user_id: userId }))) return;
 		if (leaving) navigate('#/');
 		else loadMembers(sharedlistId);
 	} catch (err) {
 		console.error('Error removing member:', err);
 	}
+}
+
+async function changeRole(sharedlistId, userId, role) {
+	try {
+		await memberRequest(sharedlistId, 'PATCH', { user_id: userId, role });
+	} catch (err) {
+		console.error('Error changing role:', err);
+	}
+	loadMembers(sharedlistId); // re-sync the select with what the server has either way
 }
 
 async function loadMySharedlists() {
@@ -337,7 +362,7 @@ async function loadMySharedlists() {
 			sub.className = 'my_sharedlist_sub';
 			sub.textContent = s.role === 'owner'
 				? `yours · ${s.track_count} tracks`
-				: `shared by ${s.owner} · ${s.track_count} tracks`;
+				: `shared by ${s.owner} · ${s.role} · ${s.track_count} tracks`;
 			li.append(name, sub);
 			li.addEventListener('click', () => navigate(`#/sharedlist/${s.id}`));
 			list.appendChild(li);

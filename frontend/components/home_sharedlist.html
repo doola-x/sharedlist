@@ -24,7 +24,13 @@
         <div id="panel_members" class="members" hidden>
             <ul id="member_list" class="member_list"></ul>
             <div id="invite_controls" class="invite_controls" hidden>
-                <button id="btn_invite">create invite link</button>
+                <div class="invite_row">
+                    <button id="btn_invite">create invite link</button>
+                    <select id="invite_role" class="invite_role" title="role for people who join with this link">
+                        <option value="editor" selected>editor</option>
+                        <option value="viewer">viewer</option>
+                    </select>
+                </div>
                 <input id="invite_link" class="invite_link" type="text" readonly hidden>
                 <div id="invite_status" class="invite_status"></div>
                 <button id="btn_revoke">revoke all invites</button>
