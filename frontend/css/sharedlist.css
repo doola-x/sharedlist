@@ -953,3 +953,140 @@ components css
 .result_match a:hover {
   color: black;
 }
+
+/*
+=======================================================================
+mobile: phones and narrow windows. desktop stays the primary layout;
+below 760px the two-column pages stack into one column.
+=======================================================================
+	*/
+@media (max-width: 760px) {
+	html, body {
+		height: auto;
+		min-height: 100%;
+	}
+
+	/* nav: one scrollable row, no brand title (the links matter more) */
+	.topnav {
+		display: flex;
+		align-items: stretch;
+		height: auto;
+		overflow-x: auto;
+		scrollbar-width: none;
+	}
+	.topnav::-webkit-scrollbar { display: none; }
+	.topnav a {
+		float: none;
+		flex: none;
+		font-size: 11px;
+		padding: 14px 10px;
+		white-space: nowrap;
+	}
+	.topnav span { display: none; }
+	/* profiles/settings aren't built yet (they show an error page); keep room for sign out */
+	.topnav a[data-page="profiles"],
+	.topnav a[data-page="settings"] { display: none; }
+
+	/* stack sidebar + main panel */
+	.app-content {
+		flex-direction: column;
+		height: auto;
+		padding-bottom: 16px;
+	}
+	.sidebar,
+	.main-panel {
+		float: none;
+		width: auto;
+		height: auto;
+		margin: 10px 16px 6px 10px;
+		box-shadow: 6px 6px 0 0 black;
+	}
+	.sidebar { max-height: none; overflow: visible; }
+	.sidebar .user-panel {
+		width: auto;
+		height: auto;
+		margin: 10px;
+	}
+	/* the sidebar no longer overflows on the right, so lists don't need the extra margin */
+	.member_list, .search_results, .suggestion_list, .activity_list,
+	.search_form, .invite_controls, .panel_heading, .panel_hint, .my_sharedlists {
+		margin-right: 0;
+	}
+
+	/* home */
+	.spotify { height: auto; padding: 12px 8px; flex-wrap: wrap; gap: 8px; }
+	.spotify_linked { flex-direction: column; align-items: flex-start; }
+	.main-panel span { padding: 10px; }
+
+	/* playlists: names list on top, covers in a two-column grid */
+	.main-panel .lists-images {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 10px;
+		padding: 10px;
+		box-sizing: border-box;
+		height: auto;
+		overflow: visible;
+	}
+	.main-panel .lists-images > div {
+		width: auto !important;  /* sizes are set inline by the desktop layout */
+		height: auto !important;
+		aspect-ratio: 1;
+		margin: 0 !important;
+	}
+	.sidebar .user-panel ul.lists li { font-size: 12px; margin-top: 14px; }
+
+	/* sharedlist: player + tracks first, the info/members/add/changes panel after */
+	.sharedlist-sidebar { order: 2; }
+	.app-content > .main-panel { order: 1; }
+	.sidebar.sharedlist-sidebar { overflow: visible; }
+	.info_cover { width: 160px; }
+
+	.display { height: auto; }
+	.selected {
+		height: auto;
+		min-height: 18px;
+		padding: 8px;
+		font-size: 11px;
+		line-height: 1.5;
+		box-sizing: border-box;
+	}
+	.player { height: 88px; gap: 10px; }
+	/* nothing selected yet: no empty player box, just a hint */
+	.player:has(.meta_title:empty) { display: none; }
+	.selected:empty::before { content: "tap a track to play it"; color: slategray; }
+	body.no-web-playback .selected:empty::before { content: "tap a track to open it in spotify"; }
+	.meta_title { font-size: 0.8em; }
+	.controller {
+		height: auto;
+		flex-wrap: wrap;
+		gap: 4px;
+		padding: 6px 4px;
+		box-sizing: border-box;
+	}
+	.controller #seek { flex: 1 1 100%; order: 5; margin: 4px 0 0; }
+	.controller #volume { display: none; } /* phones use the hardware buttons */
+
+	.tracklist-scroller { height: 55vh; }
+	.tracklist { height: auto; }
+	td { font-size: 11px; padding: 10px 6px; }
+	td.track_album, td.song_select { display: none; }
+
+	/* forms + modals */
+	.signup { width: 90%; left: 5%; }
+	.success-modal, .error-modal, .hint-modal {
+		width: 90vw;
+		height: auto;
+		padding: 8px 0;
+		font-size: 12px;
+	}
+	.welcome-panel { width: 90%; }
+}
+
+/* phones can't play in the browser (spotify's web player is desktop only): the
+   selected bar becomes an "open in spotify" hand-off and the transport is hidden */
+.open_in_service {
+	color: black;
+	white-space: nowrap;
+}
+body.no-web-playback .controller { display: none; }

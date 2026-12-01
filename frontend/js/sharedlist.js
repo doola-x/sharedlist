@@ -8,6 +8,13 @@ let welcomeHtml = '';
 let spotifyPlayer = null;
 let spotifyDeviceId = null;
 
+// spotify sends playlist names/descriptions with HTML entities ("&amp;"); decode to plain text.
+// DOMParser doesn't run scripts or load resources, and textContent keeps the result as text.
+function decodeEntities(str) {
+	if (!str) return '';
+	return new DOMParser().parseFromString(str, 'text/html').documentElement.textContent;
+}
+
 function escapeHtml(str) {
 	return String(str ?? '').replace(/[&<>"']/g, c => ({
 		'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -22,7 +29,13 @@ async function fetchSpotifyToken() {
 	return data.access_token || null;
 }
 
+// spotify's web playback SDK only supports desktop browsers. phones (and iPads, which report a
+// desktop user agent but have touch points) get an "open in spotify" hand-off instead.
+const webPlaybackSupported = !(/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)
+	|| (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1));
+
 window.onSpotifyWebPlaybackSDKReady = async () => {
+	if (!webPlaybackSupported) return;
 	// not signed in / no spotify link yet: skip, the player is created on demand later
 	if (!(await fetchSpotifyToken())) return;
 	initSpotifyPlayer();
@@ -143,8 +156,8 @@ async function loadSharedlistInfo(sharedlistId) {
 		if (!res.ok) return;
 		const info = await res.json();
 		const set = (id, text) => { const el = document.getElementById(id); if (el) el.textContent = text; };
-		set('info_name', info.name || 'untitled sharedlist');
-		set('info_description', info.description || '');
+		set('info_name', decodeEntities(info.name) || 'untitled sharedlist');
+		set('info_description', decodeEntities(info.description));
 		set('info_owner', info.owner);
 		set('info_origin_owner', info.origin_owner || '-');
 		set('info_tracks', info.track_count);
@@ -902,6 +915,21 @@ async function renderMediaPlayer(originId, trackTitle, trackArtist, trackAlbum) 
 	const title = document.getElementById("selected");
 	title.textContent = `${trackTitle} - ${trackArtist}`;
 
+	if (!webPlaybackSupported) {
+		// no in-browser playback here: show the track and hand off to the spotify app
+		document.getElementById('meta_title').textContent = trackTitle;
+		document.getElementById('meta_artist').textContent = trackArtist;
+		document.getElementById('meta_album').textContent = trackAlbum;
+		const link = document.createElement('a');
+		link.className = 'open_in_service';
+		link.href = `https://open.spotify.com/track/${encodeURIComponent(originId)}`;
+		link.target = '_blank';
+		link.rel = 'noopener';
+		link.textContent = 'open in spotify \u2197';
+		title.append(' \u00b7 ', link);
+		return;
+	}
+
 	initSpotifyPlayer();
 	if (!spotifyPlayer) {
 		title.textContent = 'connect spotify to play tracks';
@@ -1057,6 +1085,7 @@ function loadAuthd() {
 				image.addEventListener('click', () => { 
 					makeSharedlist('spotify', row.id) 
 				});
+				child.addEventListener('click', () => makeSharedlist('spotify', row.id));
 				child.addEventListener('mouseover', function() {
 					image.style.border = "3px solid white";
 					image.style.width = row.images[0].width/3.9 + "px";
@@ -1161,6 +1190,7 @@ async function signOut() {
 
 document.addEventListener('DOMContentLoaded', async function() {
 	welcomeHtml = document.getElementById('app-content').innerHTML;
+	if (!webPlaybackSupported) document.body.classList.add('no-web-playback');
 
 	document.querySelectorAll('.topnav a[data-page]').forEach(link => {
 		link.addEventListener('click', e => {

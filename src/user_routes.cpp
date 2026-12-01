@@ -6,6 +6,9 @@
 
 using namespace std;
 
+// SPOTIFY_API_BASE overrides the endpoint (tests point it at a fake upstream)
+static const string SPOTIFY_API = getenv("SPOTIFY_API_BASE") ? getenv("SPOTIFY_API_BASE") : "https://api.spotify.com/v1/";
+
 void registerUserRoutes(crow::App<ScopedRequest>& app) {
 	auto& middleware = app.get_middleware<ScopedRequest>();
 	CROW_ROUTE(app, "/signup").methods("POST"_method)
@@ -175,7 +178,7 @@ void registerUserRoutes(crow::App<ScopedRequest>& app) {
 		}
 
 		// best effort: cache who this spotify account is (display name, avatar, premium?)
-		string me = middleware.http->request("https://api.spotify.com/v1/me", "GET", "", "", "", token["access_token"].s());
+		string me = middleware.http->request(SPOTIFY_API + "me", "GET", "", "", "", token["access_token"].s());
 		crow::json::rvalue profile = crow::json::load(me);
 		if (profile && profile.has("id")) {
 			ctx.user_->saveSpotifyProfile(state_obj.user_id, profile);
@@ -201,7 +204,7 @@ void registerUserRoutes(crow::App<ScopedRequest>& app) {
 			res["status"] = "failure";
 			return crow::response(401, res);
 		}
-		string response = middleware.http->request("https://api.spotify.com/v1/me/playlists?limit=12", "GET", "", "", "", access_token);
+		string response = middleware.http->request(SPOTIFY_API + "me/playlists?limit=12", "GET", "", "", "", access_token);
 
 		bool done = false;
 		auto playlists = crow::json::load(response);
