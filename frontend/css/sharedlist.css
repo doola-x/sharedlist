@@ -591,7 +591,8 @@ components css
 .member_list {
   list-style: none;
   padding: 0;
-  margin: 12px 10px 0 0;
+  /* .user-panel is 100% wide plus a margin, so leave room on the right */
+  margin: 12px 28px 0 0;
 }
 
 .sidebar .user-panel ul.member_list li.member {
@@ -610,8 +611,9 @@ components css
 }
 
 .sidebar .user-panel span.member_name {
-  font-family: "DotGothic16", sans-serif;
-  font-size: 14px;
+  font-family: "Press Start 2P", system-ui;
+  font-size: 11px;
+  line-height: 1.4;
   flex: 1;
   overflow-wrap: anywhere;
   margin: 0;
@@ -723,16 +725,24 @@ components css
   cursor: pointer;
 }
 
-/* home: shown instead of the connect button once spotify is linked */
-.spotify_linked span,
-.spotify_linked a {
-  font-family: "DotGothic16", sans-serif;
-  font-size: 16px;
+/* home: shown instead of the connect button once spotify is linked.
+   the call to action uses the main pixel font; the status is a muted accent */
+.spotify_linked {
+  align-items: center;
+  gap: 10px;
+  font-family: "Press Start 2P", system-ui;
+  font-size: 12px;
+}
+
+.main-panel .spotify_linked span {
+  display: inline;
+  padding: 0;
+  color: slategray;
+  font-size: 10px;
 }
 
 .spotify_linked a {
   color: black;
-  margin-left: 6px;
 }
 
 .spotify_linked a:hover {
