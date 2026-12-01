@@ -180,6 +180,21 @@ vector<MemberModel> Sharedlist::getMembers(int sharedlist_id) const {
 	return db->query<MemberModel>(sql, params);
 }
 
+// every sharedlist the user belongs to, most recently joined first
+vector<SharedlistSummaryModel> Sharedlist::getMemberSharedlists(int user_id) const {
+	const string sql =
+		"select sl.id, coalesce(sl.name, ''), coalesce(sl.image_url, ''), m.role,"
+		" coalesce(sp.display_name, u.username, ''),"
+		" (select count(*) from sharedlist_tracks st where st.sharedlist_id = sl.id)"
+		" from sharedlist_members m"
+		" join sharedlists sl on sl.id = m.sharedlist_id"
+		" join users u on u.id = sl.owner_id"
+		" left join spotify_profiles sp on sp.user_id = sl.owner_id"
+		" where m.user_id = ? order by m.joined_at desc, m.id desc";
+	DbParams params = {user_id};
+	return db->query<SharedlistSummaryModel>(sql, params);
+}
+
 // never removes the owner; that would orphan the sharedlist
 int Sharedlist::removeMember(int sharedlist_id, int user_id) const {
 	const string sql = "delete from sharedlist_members where sharedlist_id = ? and user_id = ? and role != 'owner'";

@@ -172,6 +172,27 @@ void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 		return crow::response(200, res);
 	});
 
+	CROW_ROUTE(app, "/sharedlists").methods("GET"_method)
+	([&](const crow::request& req) {
+		auto& ctx = app.get_context<ScopedRequest>(req);
+		if (ctx.user_id < 0) return errorResponse(401, "not signed in");
+
+		vector<crow::json::wvalue> items;
+		for (auto& s : ctx.sharedlist_->getMemberSharedlists(ctx.user_id)) {
+			crow::json::wvalue item;
+			item["id"] = s.id;
+			item["name"] = s.name;
+			item["image_url"] = s.image_url;
+			item["role"] = s.role;
+			item["owner"] = s.owner;
+			item["track_count"] = s.track_count;
+			items.push_back(std::move(item));
+		}
+		crow::json::wvalue res;
+		res["items"] = crow::json::wvalue(std::move(items));
+		return crow::response(200, res);
+	});
+
 	// owner creates a multi-use invite link that expires after INVITE_TTL_SECONDS
 	CROW_ROUTE(app, "/sharedlist_invite").methods("POST"_method)
 	([&](const crow::request& req) {

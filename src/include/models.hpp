@@ -195,6 +195,26 @@ struct TrackModel {
 	}
 };
 
+struct SharedlistSummaryModel {
+	int id = 0;
+	string name;
+	string image_url;
+	string role;
+	string owner;
+	int track_count = 0;
+
+	static SharedlistSummaryModel fromRow(sqlite3_stmt* stmt) {
+		SharedlistSummaryModel s;
+		s.id = sqlite3_column_int(stmt, 0);
+		s.name = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 1));
+		s.image_url = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 2));
+		s.role = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 3));
+		s.owner = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 4));
+		s.track_count = sqlite3_column_int(stmt, 5);
+		return s;
+	}
+};
+
 struct MemberModel {
 	int user_id = 0;
 	string name;

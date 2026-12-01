@@ -309,6 +309,45 @@ async function removeMember(sharedlistId, userId, leaving) {
 	}
 }
 
+async function loadMySharedlists() {
+	const list = document.getElementById('my_sharedlists');
+	if (!list) return;
+	const empty = text => {
+		list.innerHTML = '';
+		const li = document.createElement('li');
+		li.className = 'empty';
+		li.textContent = text;
+		list.appendChild(li);
+	};
+	try {
+		const res = await fetch('/api/sharedlists', { cache: 'no-store' });
+		if (res.status === 401) { handleUnauthorized(res); return; }
+		if (!res.ok) { empty('could not load sharedlists'); return; }
+		const items = (await res.json()).items || [];
+		if (items.length === 0) { empty('none yet. pick one from playlists, or open an invite link.'); return; }
+
+		list.innerHTML = '';
+		items.forEach(s => {
+			const li = document.createElement('li');
+			li.className = 'my_sharedlist';
+			const name = document.createElement('div');
+			name.className = 'my_sharedlist_name';
+			name.textContent = (s.name || 'untitled sharedlist').toLowerCase();
+			const sub = document.createElement('div');
+			sub.className = 'my_sharedlist_sub';
+			sub.textContent = s.role === 'owner'
+				? `yours · ${s.track_count} tracks`
+				: `shared by ${s.owner} · ${s.track_count} tracks`;
+			li.append(name, sub);
+			li.addEventListener('click', () => navigate(`#/sharedlist/${s.id}`));
+			list.appendChild(li);
+		});
+	} catch (err) {
+		console.error('Error fetching sharedlists:', err);
+		empty('could not load sharedlists');
+	}
+}
+
 async function joinSharedlist(token) {
 	const box = document.getElementById('app-content');
 	box.innerHTML = '<div class="join-status"><span>joining sharedlist...</span></div>';
@@ -764,6 +803,7 @@ function route() {
 		loadContent(page, 'app').then(() => {
 			const greeting = document.getElementById('greeting');
 			if (greeting) greeting.textContent = `hello, ${currentUser.username}`;
+			if (page === 'home') loadMySharedlists();
 		});
 	}
 }
