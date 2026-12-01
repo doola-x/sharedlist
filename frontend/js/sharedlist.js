@@ -89,28 +89,236 @@ function maybeAutoAdvance(state) {
 	}
 }
 
+// in-browser player (SDK) state -> the shared now-playing view
 function renderPlayerState(state) {
-	const art = document.getElementById('art');
-	if (!art) return; // not on the sharedlist page
-	if (!state) return;
+	if (!document.getElementById('art') || !state) return; // not on the sharedlist page
+	if (playbackMode !== 'browser') return; // a remote device is in charge
 	maybeAutoAdvance(state);
 	const t = state.track_window.current_track;
-	const img = t.album.images[0];
-	art.hidden = !img;
-	if (img) art.src = img.url;
-	document.getElementById('meta_title').textContent = t.name;
-	document.getElementById('meta_artist').textContent = t.artists.map(a => a.name).join(', ');
-	document.getElementById('meta_album').textContent = t.album.name;
-	document.getElementById('btn_toggle').textContent = state.paused ? '\u25B6\uFE0E' : '\u23F8\uFE0E';
+	renderNowPlaying({
+		id: t.id, name: t.name, artists: t.artists.map(a => a.name).join(', '), album: t.album.name,
+		image: t.album.images[0] && t.album.images[0].url,
+		paused: state.paused, position: state.position, duration: state.duration,
+	});
+}
 
-	playbackPos = state.position;
-	playbackDur = state.duration;
+// one view for both playback modes: art, titles, play/pause icon, seek bar, highlighted row
+function renderNowPlaying(np) {
+	const art = document.getElementById('art');
+	if (!art) return;
+	art.hidden = !np.image;
+	if (np.image) art.src = np.image;
+	document.getElementById('meta_title').textContent = np.name;
+	document.getElementById('meta_artist').textContent = np.artists;
+	document.getElementById('meta_album').textContent = np.album;
+	document.getElementById('btn_toggle').textContent = np.paused ? '\u25B6\uFE0E' : '\u23F8\uFE0E';
+
+	playbackPos = np.position;
+	playbackDur = np.duration;
 	playbackStamp = Date.now();
-	playbackPaused = state.paused;
-	document.getElementById('seek').max = state.duration;
-	document.getElementById('time_dur').textContent = fmtTime(state.duration);
+	playbackPaused = np.paused;
+	document.getElementById('seek').max = np.duration;
+	document.getElementById('time_dur').textContent = fmtTime(np.duration);
 	tickSeek();
 	if (!seekTimer) seekTimer = setInterval(tickSeek, 500);
+
+	// keep the highlighted row on whatever is playing (a remote device advances on its own)
+	if (np.id) {
+		const tbody = document.querySelector('.tracklist tbody');
+		const row = tbody && [...tbody.querySelectorAll('tr.tracklist_item')]
+			.find(r => r.querySelector('.spotify_id')?.textContent === np.id);
+		if (row && !row.classList.contains('row-selected')) {
+			tbody.querySelectorAll('.row-selected').forEach(r => r.classList.remove('row-selected'));
+			row.classList.add('row-selected');
+		}
+	}
+}
+
+// --- remote playback (spotify connect) ---
+// spotify's web player is desktop only. instead of playing in the page, tell one of the user's
+// spotify devices (the app on this phone, a speaker, another computer) what to play, and drive
+// it through the web API. "browser" = the in-page SDK player, "remote" = a connect device.
+let playbackMode = webPlaybackSupported ? 'browser' : 'remote';
+let remoteDevice = null;     // { id, name } of the chosen connect device
+let remotePollTimer = null;
+const REMOTE_QUEUE = 50;     // tracks handed to the device per tap: it plays through our list
+const REMOTE_POLL_MS = 3000;
+
+// status 0 = couldn't reach spotify (offline, blocked); callers treat it like any failure
+async function spotifyApi(path, { method = 'GET', body } = {}) {
+	try {
+		const token = await fetchSpotifyToken();
+		if (!token) return { status: 401, ok: false, data: null };
+		const res = await fetch(`https://api.spotify.com/v1/${path}`, {
+			method,
+			headers: { 'Authorization': `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+			body: body ? JSON.stringify(body) : undefined,
+		});
+		const data = res.status === 204 ? null : await res.json().catch(() => null);
+		return { status: res.status, ok: res.ok, data };
+	} catch (err) {
+		console.error('spotify request failed', path, err);
+		return { status: 0, ok: false, data: null };
+	}
+}
+
+async function listDevices() {
+	const r = await spotifyApi('me/player/devices');
+	// our own in-page player shows up here too; it's offered separately as "this browser"
+	return r.ok ? (r.data?.devices || []).filter(d => !d.is_restricted && d.id !== spotifyDeviceId) : [];
+}
+
+// whatever is already playing, else this phone's app, else the only device there is
+function pickDevice(devices) {
+	return devices.find(d => d.is_active)
+		|| devices.find(d => d.type === 'Smartphone')
+		|| (devices.length === 1 ? devices[0] : null);
+}
+
+function setDeviceLabel() {
+	const btn = document.getElementById('btn_device');
+	if (!btn) return;
+	const name = playbackMode === 'browser' ? 'this browser' : (remoteDevice ? remoteDevice.name : 'choose device');
+	btn.textContent = `on: ${name} \u25BE`;
+}
+
+function showNoDevice(trackId) {
+	const title = document.getElementById('selected');
+	title.textContent = 'open spotify on this device, then tap the track again';
+	if (trackId) {
+		const link = document.createElement('a');
+		link.className = 'open_in_service';
+		link.href = `https://open.spotify.com/track/${encodeURIComponent(trackId)}`;
+		link.target = '_blank';
+		link.rel = 'noopener';
+		link.textContent = 'open in spotify \u2197';
+		title.append(' \u00b7 ', link);
+	}
+}
+
+// the tapped row and the rows after it, as spotify ids
+function queueFromRow(row) {
+	const rows = [...row.parentElement.querySelectorAll('tr.tracklist_item')];
+	return rows.slice(rows.indexOf(row), rows.indexOf(row) + REMOTE_QUEUE)
+		.map(r => r.querySelector('.spotify_id')?.textContent)
+		.filter(Boolean);
+}
+
+async function remotePlay(ids) {
+	const title = document.getElementById('selected');
+	for (let attempt = 0; attempt < 2; attempt++) {
+		if (!remoteDevice) {
+			const device = pickDevice(await listDevices());
+			if (!device) { showNoDevice(ids[0]); return; }
+			remoteDevice = { id: device.id, name: device.name };
+			setDeviceLabel();
+		}
+		const r = await spotifyApi(`me/player/play?device_id=${encodeURIComponent(remoteDevice.id)}`, {
+			method: 'PUT', body: { uris: ids.map(id => `spotify:track:${id}`) },
+		});
+		if (r.ok) { pollRemoteSoon(); return; }
+		if (r.status === 404) { remoteDevice = null; continue; } // device went away: pick again once
+		if (r.status === 403) { title.textContent = 'spotify premium is required to control playback'; return; }
+		if (r.status === 401) { title.textContent = 'connect spotify on the home page to play tracks'; return; }
+		if (r.status === 0) { title.textContent = "couldn't reach spotify, check your connection"; return; }
+		title.textContent = 'could not start playback on that device';
+		return;
+	}
+	showNoDevice(ids[0]);
+}
+
+async function remoteCommand(path, method, body) {
+	if (!remoteDevice) return;
+	const sep = path.includes('?') ? '&' : '?';
+	const r = await spotifyApi(`${path}${sep}device_id=${encodeURIComponent(remoteDevice.id)}`, { method, body });
+	if (r.status === 404) { remoteDevice = null; setDeviceLabel(); }
+	pollRemoteSoon();
+}
+
+function pollRemoteSoon() {
+	setTimeout(pollRemote, 700); // give the device a moment to act on the command
+	startRemotePolling();
+}
+
+function startRemotePolling() {
+	if (!remotePollTimer) remotePollTimer = setInterval(pollRemote, REMOTE_POLL_MS);
+}
+
+function stopRemotePolling() {
+	clearInterval(remotePollTimer);
+	remotePollTimer = null;
+}
+
+async function pollRemote() {
+	if (playbackMode !== 'remote' || !document.getElementById('art')) { stopRemotePolling(); return; }
+	if (document.hidden) return; // nothing to update while the tab isn't visible
+	const r = await spotifyApi('me/player');
+	if (!r.ok || !r.data || !r.data.item) return; // 204: nothing playing anywhere
+	const s = r.data;
+	if (s.device && s.device.id && (!remoteDevice || remoteDevice.id !== s.device.id)) {
+		remoteDevice = { id: s.device.id, name: s.device.name }; // switched in the app itself
+		setDeviceLabel();
+	}
+	const item = s.item;
+	renderNowPlaying({
+		id: item.id, name: item.name, artists: (item.artists || []).map(a => a.name).join(', '),
+		album: item.album?.name || '', image: item.album?.images?.[0]?.url,
+		paused: !s.is_playing, position: s.progress_ms || 0, duration: item.duration_ms || 0,
+	});
+	if (s.is_playing) {
+		const sel = document.getElementById('selected');
+		if (sel) sel.textContent = `${item.name} - ${(item.artists || []).map(a => a.name).join(', ')}`;
+	}
+}
+
+document.addEventListener('visibilitychange', () => { if (!document.hidden && playbackMode === 'remote') pollRemote(); });
+
+// --- device picker ---
+async function toggleDeviceMenu() {
+	const menu = document.getElementById('device_menu');
+	if (!menu) return;
+	if (!menu.hidden) { menu.hidden = true; return; }
+	menu.innerHTML = '<div class="device_hint">looking for devices...</div>';
+	menu.hidden = false;
+	const devices = await listDevices();
+	menu.innerHTML = '';
+	const add = (label, active, onPick) => {
+		const b = document.createElement('button');
+		b.type = 'button';
+		b.textContent = label;
+		b.classList.toggle('active', active);
+		b.addEventListener('click', () => { menu.hidden = true; onPick(); });
+		menu.appendChild(b);
+	};
+	if (webPlaybackSupported) add('this browser', playbackMode === 'browser', useBrowserPlayback);
+	devices.forEach(d => add(`${d.name} (${d.type.toLowerCase()})`,
+		playbackMode === 'remote' && remoteDevice?.id === d.id, () => useRemoteDevice(d)));
+	if (!devices.length) {
+		const hint = document.createElement('div');
+		hint.className = 'device_hint';
+		hint.textContent = 'no other devices. open spotify on your phone or speaker, then check again.';
+		menu.appendChild(hint);
+	}
+	add('check again', false, () => toggleDeviceMenu());
+}
+
+// move whatever is playing over to the chosen device
+async function useRemoteDevice(d) {
+	if (spotifyPlayer && playbackMode === 'browser') spotifyPlayer.pause().catch(() => {});
+	playbackMode = 'remote';
+	remoteDevice = { id: d.id, name: d.name };
+	setDeviceLabel();
+	await spotifyApi('me/player', { method: 'PUT', body: { device_ids: [d.id], play: !playbackPaused } });
+	pollRemoteSoon();
+}
+
+async function useBrowserPlayback() {
+	stopRemotePolling();
+	playbackMode = 'browser';
+	setDeviceLabel();
+	initSpotifyPlayer();
+	const deviceId = await waitForDevice();
+	if (deviceId) await spotifyApi('me/player', { method: 'PUT', body: { device_ids: [deviceId], play: !playbackPaused } });
 }
 
 function tickSeek() {
@@ -709,17 +917,30 @@ async function joinSharedlist(token) {
 
 function bindControls() {
 	const on = (id, ev, fn) => document.getElementById(id).addEventListener(ev, fn);
-	on('btn_prev', 'click', () => selectAdjacentTrack(-1));
-	on('btn_next', 'click', () => selectAdjacentTrack(1));
-	on('btn_toggle', 'click', () => spotifyPlayer && spotifyPlayer.togglePlay());
+	const remote = () => playbackMode === 'remote';
+	// remote devices hold the queued list themselves, so next/previous go to spotify;
+	// the in-page player plays one track at a time, so it steps through our rows
+	on('btn_prev', 'click', () => remote() ? remoteCommand('me/player/previous', 'POST') : selectAdjacentTrack(-1));
+	on('btn_next', 'click', () => remote() ? remoteCommand('me/player/next', 'POST') : selectAdjacentTrack(1));
+	on('btn_toggle', 'click', () => {
+		if (!remote()) { if (spotifyPlayer) spotifyPlayer.togglePlay(); return; }
+		playbackPaused ? remoteCommand('me/player/play', 'PUT') : remoteCommand('me/player/pause', 'PUT');
+	});
 	on('seek', 'input', e => { seeking = true; document.getElementById('time_pos').textContent = fmtTime(+e.target.value); });
 	on('seek', 'change', e => {
 		seeking = false;
-		if (spotifyPlayer) spotifyPlayer.seek(+e.target.value);
+		if (remote()) remoteCommand(`me/player/seek?position_ms=${Math.round(+e.target.value)}`, 'PUT');
+		else if (spotifyPlayer) spotifyPlayer.seek(+e.target.value);
 	});
-	on('volume', 'input', e => spotifyPlayer && spotifyPlayer.setVolume(+e.target.value / 100));
+	on('volume', 'input', e => {
+		if (remote()) remoteCommand(`me/player/volume?volume_percent=${Math.round(+e.target.value)}`, 'PUT');
+		else if (spotifyPlayer) spotifyPlayer.setVolume(+e.target.value / 100);
+	});
+	on('btn_device', 'click', toggleDeviceMenu);
+	setDeviceLabel();
 	// the page was re-rendered: pull current state into the fresh DOM
-	if (spotifyPlayer) spotifyPlayer.getCurrentState().then(renderPlayerState);
+	if (remote()) pollRemoteSoon();
+	else if (spotifyPlayer) spotifyPlayer.getCurrentState().then(renderPlayerState);
 }
 
 async function waitForDevice(timeoutMs = 5000) {
@@ -915,18 +1136,12 @@ async function renderMediaPlayer(originId, trackTitle, trackArtist, trackAlbum) 
 	const title = document.getElementById("selected");
 	title.textContent = `${trackTitle} - ${trackArtist}`;
 
-	if (!webPlaybackSupported) {
-		// no in-browser playback here: show the track and hand off to the spotify app
+	if (playbackMode === 'remote') {
 		document.getElementById('meta_title').textContent = trackTitle;
 		document.getElementById('meta_artist').textContent = trackArtist;
 		document.getElementById('meta_album').textContent = trackAlbum;
-		const link = document.createElement('a');
-		link.className = 'open_in_service';
-		link.href = `https://open.spotify.com/track/${encodeURIComponent(originId)}`;
-		link.target = '_blank';
-		link.rel = 'noopener';
-		link.textContent = 'open in spotify \u2197';
-		title.append(' \u00b7 ', link);
+		const row = document.querySelector('.tracklist tbody .row-selected');
+		await remotePlay(row ? queueFromRow(row) : [originId]);
 		return;
 	}
 

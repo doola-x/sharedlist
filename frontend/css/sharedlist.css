@@ -1055,7 +1055,9 @@ below 760px the two-column pages stack into one column.
 	/* nothing selected yet: no empty player box, just a hint */
 	.player:has(.meta_title:empty) { display: none; }
 	.selected:empty::before { content: "tap a track to play it"; color: slategray; }
-	body.no-web-playback .selected:empty::before { content: "tap a track to open it in spotify"; }
+	body.no-web-playback .selected:empty::before { content: "tap a track to play it on spotify"; }
+	.controller .btn_device { order: 4; margin-left: auto; max-width: 55vw; }
+	.device_menu { left: 4px; right: 4px; max-width: none; }
 	.meta_title { font-size: 0.8em; }
 	.controller {
 		height: auto;
@@ -1119,10 +1121,59 @@ below 760px the two-column pages stack into one column.
 	.welcome-panel { width: 90%; }
 }
 
-/* phones can't play in the browser (spotify's web player is desktop only): the
-   selected bar becomes an "open in spotify" hand-off and the transport is hidden */
+/* phones can't play in the browser (spotify's web player is desktop only): they control a
+   spotify device instead. this link is the fallback when no device is available */
 .open_in_service {
 	color: black;
 	white-space: nowrap;
 }
-body.no-web-playback .controller { display: none; }
+
+/* where playback happens: this browser or a spotify connect device */
+.controller { position: relative; }
+.controller .btn_device {
+	font-size: 9px;
+	padding: 3px 6px;
+	white-space: nowrap;
+	max-width: 160px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.device_menu {
+	position: absolute;
+	right: 4px;
+	bottom: calc(100% + 4px);
+	z-index: 5;
+	display: flex;
+	flex-direction: column;
+	min-width: 200px;
+	max-width: 280px;
+	background: #fdf5dd;
+	border: 2px solid black;
+	border-radius: 2px;
+	box-shadow: 4px 4px 0 0 black;
+}
+.device_menu button {
+	font-family: "Press Start 2P", system-ui;
+	font-size: 9px;
+	text-align: left;
+	background: transparent;
+	border: none;
+	border-bottom: 2px solid black;
+	padding: 8px;
+	cursor: pointer;
+}
+.device_menu button:last-child { border-bottom: none; }
+.device_menu button.active { background: black; color: white; }
+.device_menu button:not(.active):hover { background: white; }
+.device_hint {
+	font-family: "DotGothic16", sans-serif;
+	font-size: 12px;
+	color: slategray;
+	padding: 8px;
+	border-bottom: 2px solid black;
+}
+
+/* touch screens keep :hover after a tap, which left controller buttons grey */
+@media (hover: none) {
+	.controller button:hover { background-color: transparent; }
+}
