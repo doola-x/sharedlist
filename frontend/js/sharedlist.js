@@ -418,7 +418,8 @@ async function waitForDevice(timeoutMs = 5000) {
 function loadContent(page, box) {
 	activeTimers.forEach(clearTimeout);
 	activeTimers.length = 0;
-	return fetch(`components/${page}.html`)
+	// components are fetched by JS, so a hard reload doesn't refresh them; always revalidate
+	return fetch(`components/${page}.html`, { cache: 'no-cache' })
 	    .then(response => {
 		if (!response.ok) {
 		    throw new Error('Network response was not ok');
@@ -674,7 +675,7 @@ function spotifyAuthLaunch() {
 }
 
 function spawnSignUpIn(page) {
-	fetch(`/components/${page}.html`)
+	fetch(`/components/${page}.html`, { cache: 'no-cache' })
 		.then(response => {
 			if (!response.ok) {
 				throw new Error('Network response was not ok');
