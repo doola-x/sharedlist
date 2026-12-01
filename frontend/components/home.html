@@ -5,9 +5,13 @@
 	</div>
 </div>
 <div class="main-panel">
-	<div class="spotify">
+	<div class="spotify" id="spotify_connect" hidden>
 		<button onclick="spotifyAuthLaunch()"> spotify </button>
 		<span> authenticate with spotify! </span>
+	</div>
+	<div class="spotify spotify_linked" id="spotify_linked" hidden>
+		<span> spotify connected &middot; </span>
+		<a href="#/playlists"> make a sharedlist from one of your playlists </a>
 	</div>
 	<span id="greeting"></span>
 </div>

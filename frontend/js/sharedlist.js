@@ -828,7 +828,14 @@ function route() {
 		loadContent(page, 'app').then(() => {
 			const greeting = document.getElementById('greeting');
 			if (greeting) greeting.textContent = `hello, ${currentUser.username}`;
-			if (page === 'home') loadMySharedlists();
+			if (page === 'home') {
+				const linked = !!currentUser.spotify_linked;
+				const connect = document.getElementById('spotify_connect');
+				const ok = document.getElementById('spotify_linked');
+				if (connect) connect.hidden = linked;
+				if (ok) ok.hidden = !linked;
+				loadMySharedlists();
+			}
 		});
 	}
 }
