@@ -111,6 +111,60 @@ void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 		return applyResponse(ctx.sharedlist_->apply(sharedlist_id, ctx.user_id, std::move(actions)));
 	});
 
+	// recent content changes made by people (sync excluded), newest first, grouped by batch.
+	// GET ?limit=<actions> (default 60, max 200)
+	CROW_ROUTE(app, "/sharedlist/<int>/activity").methods("GET"_method)
+	([&](const crow::request& req, int sharedlist_id) {
+		auto& ctx = app.get_context<ScopedRequest>(req);
+		if (ctx.user_id < 0) return errorResponse(401, "not signed in");
+		if (ctx.sharedlist_->roleOf(sharedlist_id, ctx.user_id).empty()) return errorResponse(403, "forbidden");
+
+		int limit = 60;
+		if (auto raw = req.url_params.get("limit")) {
+			try { limit = max(1, min(stoi(raw), 200)); } catch (...) {}
+		}
+
+		vector<crow::json::wvalue> batches;
+		vector<crow::json::wvalue> actions;
+		long long current = -1;
+		crow::json::wvalue batch;
+		auto flush = [&]() {
+			if (current < 0) return;
+			batch["actions"] = crow::json::wvalue(std::move(actions));
+			batches.push_back(std::move(batch));
+			actions.clear(); // moved-from: clear() makes it a valid empty vector again
+			batch = crow::json::wvalue();
+		};
+		for (auto& row : ctx.sharedlist_->activity(sharedlist_id, limit)) {
+			if (row.batch_id != current) {
+				flush();
+				current = row.batch_id;
+				batch["batch_id"] = row.batch_id;
+				batch["actor_id"] = row.actor_id;
+				batch["actor"] = row.actor;
+				batch["created_at"] = row.created_at;
+				batch["approved_by"] = row.approved_by;
+			}
+			auto a = Action::fromRecord(row.kind, row.payload);
+			if (!a) continue;
+			crow::json::wvalue j = crow::json::load(a->toJson());
+			j["kind"] = row.kind;
+			if (!a->track_id.empty()) {
+				if (auto t = ctx.sharedlist_->getTrack(a->track_id)) {
+					j["track"]["name"] = t->name;
+					j["track"]["artists"] = t->artists;
+					j["track"]["album"] = t->album;
+					j["track"]["image_url"] = t->image_url;
+				}
+			}
+			actions.push_back(std::move(j));
+		}
+		flush();
+		crow::json::wvalue res;
+		res["items"] = crow::json::wvalue(std::move(batches));
+		return crow::response(200, res);
+	});
+
 	// GET ?status=pending (default) | approved | rejected | withdrawn | all
 	CROW_ROUTE(app, "/sharedlist/<int>/suggestions").methods("GET"_method)
 	([&](const crow::request& req, int sharedlist_id) {

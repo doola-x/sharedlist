@@ -121,6 +121,17 @@ int main(int argc, char** argv) {
 	d = sl.decideSuggestion(id, sl.suggest(id, BOB, {meta}), ALICE, "approve", "");
 	CHECK(d.ok && lastStatus(d.applied) == "rejected"); // whitelist only, even when approved
 
+	// activity feed: people's applied content changes only, newest first; sync and rejected rows excluded
+	auto feed = sl.activity(id, 100);
+	CHECK(feed.size() == 3);
+	if (feed.size() == 3) {
+		CHECK(feed[0].kind == "change_meta" && feed[0].actor_id == BOB && feed[0].approved_by == "alice");
+		CHECK(feed[1].kind == "move_track" && feed[1].actor_id == ALICE && feed[1].approved_by.empty());
+		CHECK(feed[2].kind == "add_track" && feed[2].actor_id == BOB && feed[2].approved_by == "alice");
+	}
+	auto synced = db.query<IntModel>("select count(*) from sharedlist_actions where sharedlist_id = ? and source = 'sync'", {id});
+	CHECK(!synced.empty() && synced[0].value == 3); // the initial t1,t2,t3 import
+
 	// role changes + owner is untouchable; viewer is read-only; anyone can leave
 	CHECK(lastStatus(sl.apply(id, ALICE, {member(ActionKind::ChangeRole, BOB, "viewer")})) == "applied");
 	CHECK(sl.apply(id, BOB, {act(ActionKind::AddTrack, "t4")}).http == 403);

@@ -714,15 +714,36 @@ components css
   gap: 6px;
 }
 
-.member_role_select,
-.invite_role {
-  font-family: "Press Start 2P", system-ui;
-  font-size: 9px;
+/* editor | viewer segmented toggle; the chosen side is filled black like the active tab */
+.role_toggle {
+  display: inline-flex;
   border: 2px solid black;
   border-radius: 2px;
+  flex-shrink: 0;
+}
+
+.role_toggle button {
+  font-family: "Press Start 2P", system-ui;
+  font-size: 9px;
   background: transparent;
-  padding: 2px;
+  color: black;
+  border: none;
+  padding: 4px 6px;
   cursor: pointer;
+}
+
+.role_toggle button + button {
+  border-left: 2px solid black;
+}
+
+.role_toggle button.active {
+  background: black;
+  color: white;
+  cursor: default;
+}
+
+.role_toggle button:not(.active):hover {
+  background: white;
 }
 
 /* home: shown instead of the connect button once spotify is linked.
@@ -890,4 +911,37 @@ components css
   display: flex;
   gap: 6px;
   margin-top: 8px;
+}
+
+/* changes tab: pending suggestions above, recent changes below */
+.panel_heading {
+  font-family: "Press Start 2P", system-ui;
+  font-size: 11px;
+  margin: 16px 28px 0 0;
+}
+
+.activity_list {
+  list-style: none;
+  padding: 0;
+  margin: 6px 28px 0 0;
+}
+
+.sidebar .user-panel ul.activity_list li.activity {
+  border-left: 3px solid black;
+  padding: 2px 0 2px 8px;
+  margin-top: 10px;
+}
+
+.activity_approved {
+  font-family: "DotGothic16", sans-serif;
+  font-size: 12px;
+  color: slategray;
+  margin-top: 4px;
+}
+
+/* both lists share the panel's height */
+.changes_panel .suggestion_list,
+.changes_panel .activity_list {
+  max-height: calc((100vh - 320px) / 2);
+  overflow-y: auto;
 }

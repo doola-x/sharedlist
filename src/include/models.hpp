@@ -328,3 +328,32 @@ struct SuggestionModel {
 		return s;
 	}
 };
+
+// one applied content change by a person, for the changes feed
+struct ActivityModel {
+	long long id = 0;
+	long long batch_id = 0;
+	int actor_id = 0;
+	string actor;
+	string kind;
+	string payload;
+	string created_at;
+	string approved_by; // set when the batch came from an approved suggestion
+
+	static ActivityModel fromRow(sqlite3_stmt* stmt) {
+		auto text = [&](int i) {
+			const unsigned char* t = sqlite3_column_text(stmt, i);
+			return t ? string(reinterpret_cast<const char*>(t)) : string();
+		};
+		ActivityModel a;
+		a.id = sqlite3_column_int64(stmt, 0);
+		a.batch_id = sqlite3_column_int64(stmt, 1);
+		a.actor_id = sqlite3_column_int(stmt, 2);
+		a.actor = text(3);
+		a.kind = text(4);
+		a.payload = text(5);
+		a.created_at = text(6);
+		a.approved_by = text(7);
+		return a;
+	}
+};

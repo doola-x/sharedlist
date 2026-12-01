@@ -15,11 +15,11 @@ Sharedlist::~Sharedlist() {}
 
 // appends one row to the log; returns its id, or -1. batch_id 0 = none yet.
 static long long logAction(const Database* db, int list_id, int actor_id, const Action& a,
-		long long batch_id, const string& status, const string& reason) {
-	const string sql = "insert into sharedlist_actions (sharedlist_id, actor_id, kind, payload, batch_id, status, reason)"
-		" values (?, ?, ?, ?, ?, ?, ?)";
+		long long batch_id, const string& status, const string& reason, const string& source = "user") {
+	const string sql = "insert into sharedlist_actions (sharedlist_id, actor_id, kind, payload, batch_id, status, reason, source)"
+		" values (?, ?, ?, ?, ?, ?, ?, ?)";
 	DbValue batch = batch_id > 0 ? DbValue(static_cast<int64_t>(batch_id)) : DbValue(nullptr);
-	DbParams params = {list_id, actor_id, kindName(a.kind), a.toJson(), batch, status, reason};
+	DbParams params = {list_id, actor_id, kindName(a.kind), a.toJson(), batch, status, reason, source};
 	if (db->prepareStatement(sql, params) == 1) return -1;
 	return db->lastInsertId();
 }
@@ -231,6 +231,22 @@ int Sharedlist::findUserId(const string& username) const {
 	return rows.empty() ? -1 : static_cast<int>(rows[0].value);
 }
 
+vector<ActivityModel> Sharedlist::activity(int sharedlist_id, int limit) const {
+	const string sql =
+		"select a.id, coalesce(a.batch_id, a.id), a.actor_id, coalesce(sp.display_name, u.username, ''), a.kind, a.payload,"
+		" coalesce(a.created_at, ''), coalesce(dsp.display_name, du.username, '')"
+		" from sharedlist_actions a"
+		" left join users u on u.id = a.actor_id"
+		" left join spotify_profiles sp on sp.user_id = a.actor_id"
+		" left join sharedlist_suggestions s on s.sharedlist_id = a.sharedlist_id and s.batch_id = a.batch_id"
+		" left join users du on du.id = s.decided_by"
+		" left join spotify_profiles dsp on dsp.user_id = s.decided_by"
+		" where a.sharedlist_id = ? and a.status = 'applied' and a.source = 'user'"
+		" and a.kind in ('add_track', 'remove_track', 'move_track', 'change_meta')"
+		" order by coalesce(a.batch_id, a.id) desc, a.id limit ?"; // newest batch first, in apply order within it
+	return db->query<ActivityModel>(sql, {sharedlist_id, limit});
+}
+
 vector<ActionRecordModel> Sharedlist::history(int sharedlist_id, long long since_id, int limit) const {
 	const string sql = "select a.id, a.actor_id, coalesce(u.username, ''), a.kind, a.payload,"
 		" coalesce(a.batch_id, 0), a.status, coalesce(a.reason, ''), a.created_at"
@@ -306,7 +322,7 @@ int Sharedlist::syncSharedlistTracks(const vector<SharedlistTrackModel>& tracks_
 	}
 	if (batch.empty()) return 0;
 
-	ApplyResult res = apply(sharedlist_id, actor_id, std::move(batch));
+	ApplyResult res = apply(sharedlist_id, actor_id, std::move(batch), "sync");
 	if (!res.ok) {
 		cerr << "failed to sync sharedlist " << sharedlist_id << ": " << res.error << endl;
 		return -1;
@@ -321,7 +337,7 @@ int Sharedlist::syncSharedlistTracks(const vector<SharedlistTrackModel>& tracks_
 	return 0;
 }
 
-Sharedlist::ApplyResult Sharedlist::apply(int list_id, int actor_id, vector<Action> actions) const {
+Sharedlist::ApplyResult Sharedlist::apply(int list_id, int actor_id, vector<Action> actions, const string& source) const {
 	string role = roleOf(list_id, actor_id);
 	if (role.empty()) {
 		ApplyResult out;
@@ -329,10 +345,11 @@ Sharedlist::ApplyResult Sharedlist::apply(int list_id, int actor_id, vector<Acti
 		out.error = "forbidden";
 		return out;
 	}
-	return applyAs(list_id, actor_id, std::move(role), std::move(actions));
+	return applyAs(list_id, actor_id, std::move(role), std::move(actions), source);
 }
 
-Sharedlist::ApplyResult Sharedlist::applyAs(int list_id, int actor_id, string role, vector<Action> actions) const {
+Sharedlist::ApplyResult Sharedlist::applyAs(int list_id, int actor_id, string role, vector<Action> actions,
+		const string& source) const {
 	ApplyResult out;
 	for (auto& a : actions) {
 		if (!canPerform(role, a, actor_id)) {
@@ -484,7 +501,7 @@ Sharedlist::ApplyResult Sharedlist::applyAs(int list_id, int actor_id, string ro
 		if (fail) break;
 
 		string status = reason.empty() ? "applied" : "rejected";
-		long long id = logAction(db, list_id, actor_id, a, out.batch_id, status, reason);
+		long long id = logAction(db, list_id, actor_id, a, out.batch_id, status, reason, source);
 		if (id < 0) { fail = true; break; }
 		if (out.batch_id == 0) {
 			// a batch is named after its first action

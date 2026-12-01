@@ -48,7 +48,8 @@ public:
 		long long batch_id = 0;
 		vector<ActionResult> results;
 	};
-	ApplyResult apply(int sharedlist_id, int actor_id, vector<Action> actions) const;
+	// source: "user" (a person did it) or "sync" (reconciling with the origin playlist)
+	ApplyResult apply(int sharedlist_id, int actor_id, vector<Action> actions, const string& source = "user") const;
 
 	// suggestions: editors propose content actions; an owner approves (applies them as one
 	// batch credited to the author) or rejects. the author may withdraw while pending.
@@ -71,9 +72,12 @@ public:
 	optional<TrackModel> getTrack(const string& origin_id) const;
 	unordered_set<string> trackIdsInList(int sharedlist_id) const;
 	vector<ActionRecordModel> history(int sharedlist_id, long long since_id, int limit) const;
+	// applied content changes made by people (not sync), newest first, with who approved them
+	vector<ActivityModel> activity(int sharedlist_id, int limit) const;
 private:
 	// apply() minus the up-front membership lookup: role is whatever authorizes this batch
-	ApplyResult applyAs(int sharedlist_id, int actor_id, string role, vector<Action> actions) const;
+	ApplyResult applyAs(int sharedlist_id, int actor_id, string role, vector<Action> actions,
+		const string& source = "user") const;
 public:
 	bool fetchSpotifyPlaylistMeta(const string& user_token, const string& origin_id, SharedlistMetaModel& meta) const;
 	int saveSharedlistMeta(int sharedlist_id, const SharedlistMetaModel& meta) const;

@@ -28,10 +28,7 @@
             <div id="invite_controls" class="invite_controls" hidden>
                 <div class="invite_row">
                     <button id="btn_invite">create invite link</button>
-                    <select id="invite_role" class="invite_role" title="role for people who join with this link">
-                        <option value="editor" selected>editor</option>
-                        <option value="viewer">viewer</option>
-                    </select>
+                    <div id="invite_role" class="role_toggle" title="role for people who join with this link"></div>
                 </div>
                 <input id="invite_link" class="invite_link" type="text" readonly hidden>
                 <div id="invite_status" class="invite_status"></div>
@@ -48,8 +45,12 @@
             <ul id="search_results" class="search_results"></ul>
         </div>
         <div id="panel_changes" class="changes_panel" hidden>
+            <div class="panel_heading">pending</div>
             <div id="changes_hint" class="panel_hint"></div>
             <ul id="suggestion_list" class="suggestion_list"></ul>
+            <div class="panel_heading">recent</div>
+            <div id="activity_hint" class="panel_hint"></div>
+            <ul id="activity_list" class="activity_list"></ul>
         </div>
 	</div>
 </div>

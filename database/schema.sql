@@ -97,6 +97,8 @@ CREATE TABLE IF NOT EXISTS "sharedlist_actions" (
 	status text not null default 'applied' check (status in ('applied', 'pending', 'rejected')),
 	reason text,
 	created_at datetime default current_timestamp,
+	-- who caused it: a person ('user') or syncing with the origin playlist ('sync')
+	source text not null default 'user' check (source in ('user', 'sync')),
 	foreign key (sharedlist_id) references sharedlists(id) on delete cascade
 );
 -- edits proposed by editors. nothing here touches the list until an owner approves it;

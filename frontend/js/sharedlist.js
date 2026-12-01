@@ -196,13 +196,42 @@ function bindSidebar(sharedlistId) {
 	document.getElementById('btn_changes').addEventListener('click', () => {
 		showSidebarPanel('changes');
 		loadSuggestions(sharedlistId);
+		loadActivity(sharedlistId);
 	});
+	fillRoleToggle(document.getElementById('invite_role'), 'editor', null);
 	document.getElementById('search_form').addEventListener('submit', e => {
 		e.preventDefault();
 		runSearch(sharedlistId);
 	});
 	showSidebarPanel('metadata');
 	loadSuggestions(sharedlistId); // fills the pending count on the changes tab
+}
+
+// editor | viewer picker in the site's style (a native <select> opens an OS-styled menu).
+// the current value lives in data-value; onChange fires only on a real change.
+function roleToggle(current, onChange) {
+	const wrap = document.createElement('div');
+	wrap.className = 'role_toggle';
+	fillRoleToggle(wrap, current, onChange);
+	return wrap;
+}
+
+function fillRoleToggle(wrap, current, onChange) {
+	wrap.innerHTML = '';
+	wrap.dataset.value = current;
+	['editor', 'viewer'].forEach(role => {
+		const b = document.createElement('button');
+		b.type = 'button';
+		b.textContent = role;
+		b.classList.toggle('active', role === current);
+		b.addEventListener('click', () => {
+			if (wrap.dataset.value === role) return;
+			wrap.dataset.value = role;
+			[...wrap.children].forEach(c => c.classList.toggle('active', c.textContent === role));
+			if (onChange) onChange(role);
+		});
+		wrap.appendChild(b);
+	});
 }
 
 // --- add tracks: search the user's own service ---
@@ -301,6 +330,7 @@ async function addTrack(sharedlistId, track, btn) {
 			btn.textContent = 'added';
 			hint.textContent = `added "${track.name}" to the end of the list.`;
 			if (reloadTracklist) reloadTracklist();
+			loadActivity(sharedlistId);
 			loadSharedlistInfo(sharedlistId);
 			return;
 		}
@@ -318,10 +348,10 @@ async function addTrack(sharedlistId, track, btn) {
 function describeAction(a) {
 	const t = a.track ? `${a.track.name} · ${a.track.artists}` : (a.track_id || '');
 	switch (a.kind) {
-	case 'add_track': return `+ add ${t}`;
-	case 'remove_track': return `- remove ${t}`;
-	case 'move_track': return `~ move ${t} to #${(a.to ?? 0) + 1}`;
-	case 'change_meta': return `~ set ${a.field} to "${a.new}"`;
+	case 'add_track': return `+ ${t}`;
+	case 'remove_track': return `- ${t}`;
+	case 'move_track': return `~ ${t} to #${(a.to ?? 0) + 1}`;
+	case 'change_meta': return `~ ${a.field}: "${a.new}"`;
 	default: return a.kind;
 	}
 }
@@ -380,6 +410,50 @@ async function loadSuggestions(sharedlistId) {
 	}
 }
 
+// recent changes people made (sync excluded), one card per batch
+async function loadActivity(sharedlistId) {
+	const list = document.getElementById('activity_list');
+	const hint = document.getElementById('activity_hint');
+	if (!list) return;
+	try {
+		const res = await fetch(`/api/sharedlist/${sharedlistId}/activity?limit=60`, { cache: 'no-store' });
+		if (res.status === 401) { handleUnauthorized(res); return; }
+		if (!res.ok) { hint.textContent = 'could not load recent changes'; return; }
+		const batches = (await res.json()).items || [];
+		list.innerHTML = '';
+		hint.textContent = batches.length ? '' : 'no changes yet.';
+		const me = currentUser ? currentUser.id : -1;
+		batches.forEach(b => {
+			const li = document.createElement('li');
+			li.className = 'activity';
+			const head = document.createElement('div');
+			head.className = 'suggestion_head';
+			head.textContent = b.actor_id === me ? 'you' : b.actor;
+			const when = document.createElement('span');
+			when.className = 'suggestion_when';
+			when.textContent = b.created_at ? b.created_at.split(' ')[0] : '';
+			head.appendChild(when);
+			li.appendChild(head);
+			(b.actions || []).forEach(a => {
+				const line = document.createElement('div');
+				line.className = 'suggestion_action';
+				line.textContent = describeAction(a);
+				li.appendChild(line);
+			});
+			if (b.approved_by) {
+				const by = document.createElement('div');
+				by.className = 'activity_approved';
+				by.textContent = `suggested, approved by ${b.approved_by}`;
+				li.appendChild(by);
+			}
+			list.appendChild(li);
+		});
+	} catch (err) {
+		console.error('Error fetching activity:', err);
+		hint.textContent = 'could not load recent changes';
+	}
+}
+
 async function decideSuggestion(sharedlistId, suggestionId, decision) {
 	const hint = document.getElementById('changes_hint');
 	if (decision === 'reject' && !confirm('reject this suggestion?')) return;
@@ -400,6 +474,7 @@ async function decideSuggestion(sharedlistId, suggestionId, decision) {
 				: 'approved.';
 			if (reloadTracklist) reloadTracklist();
 			loadSharedlistInfo(sharedlistId);
+			loadActivity(sharedlistId);
 		} else if (res.ok) {
 			message = decision === 'reject' ? 'rejected.' : 'withdrawn.';
 		}
@@ -443,11 +518,7 @@ async function loadMembers(sharedlistId) {
 				tag.textContent = m.role;
 				li.appendChild(tag);
 			} else {
-				const select = document.createElement('select');
-				select.className = 'member_role_select';
-				['editor', 'viewer'].forEach(r => select.add(new Option(r, r, false, r === m.role)));
-				select.addEventListener('change', () => changeRole(sharedlistId, m.user_id, select.value));
-				li.appendChild(select);
+				li.appendChild(roleToggle(m.role, role => changeRole(sharedlistId, m.user_id, role)));
 				const btn = document.createElement('button');
 				btn.className = 'member_remove';
 				btn.textContent = 'remove';
@@ -472,7 +543,7 @@ async function createInvite(sharedlistId) {
 	const input = document.getElementById('invite_link');
 	status.textContent = '';
 	try {
-		const role = document.getElementById('invite_role').value;
+		const role = document.getElementById('invite_role').dataset.value || 'editor';
 		const res = await fetch(`/api/sharedlist/${sharedlistId}/invites`, {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
@@ -548,7 +619,7 @@ async function changeRole(sharedlistId, userId, role) {
 	} catch (err) {
 		console.error('Error changing role:', err);
 	}
-	loadMembers(sharedlistId); // re-sync the select with what the server has either way
+	loadMembers(sharedlistId); // re-sync the toggle with what the server has either way
 }
 
 async function loadMySharedlists() {
