@@ -1,7 +1,9 @@
 <div class="sidebar sharedlist-sidebar">
     <div class="panel-toggle">
-            <button id="btn_metadata">metadata</button>
+            <button id="btn_metadata">info</button>
             <button id="btn_members">members</button>
+            <button id="btn_add" hidden>add</button>
+            <button id="btn_changes">changes</button>
     </div> 
 	<div class="user-panel">
         <div id="panel_metadata" class="metadata">
@@ -36,6 +38,18 @@
                 <button id="btn_revoke">revoke all invites</button>
             </div>
             <button id="btn_leave" class="btn_leave" hidden>leave sharedlist</button>
+        </div>
+        <div id="panel_add" class="add_panel" hidden>
+            <form id="search_form" class="search_form">
+                <input id="search_input" class="search_input" type="search" placeholder="search spotify" autocomplete="off">
+                <button type="submit">search</button>
+            </form>
+            <div id="search_hint" class="panel_hint"></div>
+            <ul id="search_results" class="search_results"></ul>
+        </div>
+        <div id="panel_changes" class="changes_panel" hidden>
+            <div id="changes_hint" class="panel_hint"></div>
+            <ul id="suggestion_list" class="suggestion_list"></ul>
         </div>
 	</div>
 </div>

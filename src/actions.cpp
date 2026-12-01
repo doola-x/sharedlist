@@ -114,20 +114,32 @@ Action invert(const Action& a) {
 	return r;
 }
 
-bool canPerform(const string& role, const Action& a, int actor_id) {
-	if (role == "owner") return true;
-	if (role == "invitee") {
-		return a.kind == ActionKind::AddMember && a.user_id == actor_id && isAssignableRole(a.new_value);
-	}
+bool isContentAction(const Action& a) {
 	switch (a.kind) {
 	case ActionKind::AddTrack:
 	case ActionKind::RemoveTrack:
 	case ActionKind::MoveTrack:
 	case ActionKind::ChangeMeta:
-		return role == "editor";
-	case ActionKind::RemoveMember:
-		return !role.empty() && a.user_id == actor_id; // anyone can leave
+		return true;
 	default:
-		return false; // add_member / change_role: owner only
+		return false;
 	}
+}
+
+bool canPerform(const string& role, const Action& a, int actor_id) {
+	if (role == "owner") return true;
+	if (role == "invitee") {
+		return a.kind == ActionKind::AddMember && a.user_id == actor_id && isAssignableRole(a.new_value);
+	}
+	if (role == "approved") return isContentAction(a);
+	if (isContentAction(a)) return false; // editors go through suggestions
+	if (a.kind == ActionKind::RemoveMember) {
+		// anyone can leave; "invitee"/"approved" were handled above
+		return (role == "editor" || role == "viewer") && a.user_id == actor_id;
+	}
+	return false; // add_member / change_role: owner only
+}
+
+bool canSuggest(const string& role, const Action& a) {
+	return role == "editor" && isContentAction(a);
 }

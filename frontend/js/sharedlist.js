@@ -1,15 +1,8 @@
 const activeTimers = []
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
-function throttle(func, delay) {
-	let last = 0;
-	return function(...args) {
-		const now = new Date().getTime();
-		if (now - last < delay) return;
-		last = now;
-		return func(...args);
-	};
-}
 let tracklistHasNext = true;
+let reloadTracklist = null; // set by loadSharedlist: clears and refetches the track table
+let currentRole = '';       // the signed-in user's role on the open sharedlist
 let currentUser = null;
 let welcomeHtml = '';
 let spotifyPlayer = null;
@@ -160,6 +153,9 @@ async function loadSharedlistInfo(sharedlistId) {
 		set('info_created', info.created_at ? info.created_at.split(' ')[0] : '');
 		const cover = document.getElementById('info_cover');
 		if (cover && info.image_url) { cover.src = info.image_url; cover.hidden = false; }
+		currentRole = info.role || '';
+		const addBtn = document.getElementById('btn_add');
+		if (addBtn) addBtn.hidden = currentRole !== 'owner' && currentRole !== 'editor';
 	} catch (err) {
 		console.error('Error fetching sharedlist info:', err);
 	}
@@ -167,14 +163,16 @@ async function loadSharedlistInfo(sharedlistId) {
 
 // --- members / invites ---
 
+const SIDEBAR_PANELS = ['metadata', 'members', 'add', 'changes'];
+
 function showSidebarPanel(which) {
-	const metadata = document.getElementById('panel_metadata');
-	const members = document.getElementById('panel_members');
-	if (!metadata || !members) return;
-	metadata.hidden = which !== 'metadata';
-	members.hidden = which !== 'members';
-	document.getElementById('btn_metadata').classList.toggle('active', which === 'metadata');
-	document.getElementById('btn_members').classList.toggle('active', which === 'members');
+	SIDEBAR_PANELS.forEach(name => {
+		const panel = document.getElementById(`panel_${name}`);
+		const btn = document.getElementById(`btn_${name}`);
+		if (!panel || !btn) return;
+		panel.hidden = name !== which;
+		btn.classList.toggle('active', name === which);
+	});
 }
 
 function bindSidebar(sharedlistId) {
@@ -191,7 +189,226 @@ function bindSidebar(sharedlistId) {
 		removeMember(sharedlistId, currentUser.id, true);
 	});
 	document.getElementById('invite_link').addEventListener('focus', e => e.target.select());
+	document.getElementById('btn_add').addEventListener('click', () => {
+		showSidebarPanel('add');
+		document.getElementById('search_input').focus();
+	});
+	document.getElementById('btn_changes').addEventListener('click', () => {
+		showSidebarPanel('changes');
+		loadSuggestions(sharedlistId);
+	});
+	document.getElementById('search_form').addEventListener('submit', e => {
+		e.preventDefault();
+		runSearch(sharedlistId);
+	});
 	showSidebarPanel('metadata');
+	loadSuggestions(sharedlistId); // fills the pending count on the changes tab
+}
+
+// --- add tracks: search the user's own service ---
+
+const SERVICE_NAMES = { spotify: 'spotify', apple: 'apple music' };
+
+async function runSearch(sharedlistId) {
+	const input = document.getElementById('search_input');
+	const hint = document.getElementById('search_hint');
+	const list = document.getElementById('search_results');
+	const q = input.value.trim();
+	if (!q) return;
+	hint.textContent = 'searching...';
+	list.innerHTML = '';
+	try {
+		const res = await fetch(`/api/search?q=${encodeURIComponent(q)}&limit=15&sharedlist_id=${sharedlistId}`);
+		if (res.status === 401) { handleUnauthorized(res); return; }
+		if (res.status === 409) { hint.textContent = 'connect spotify on the home page to search.'; return; }
+		if (!res.ok) { hint.textContent = 'search failed, try again.'; return; }
+		const data = await res.json();
+		const items = data.items || [];
+		hint.textContent = items.length ? `results from ${SERVICE_NAMES[data.service] || data.service}` : 'no results.';
+		items.forEach(t => list.appendChild(renderSearchResult(sharedlistId, t)));
+	} catch (err) {
+		console.error('Error searching:', err);
+		hint.textContent = 'search failed, try again.';
+	}
+}
+
+function renderSearchResult(sharedlistId, t) {
+	const li = document.createElement('li');
+	li.className = 'search_result';
+	if (t.image_url) {
+		const img = document.createElement('img');
+		img.className = 'result_art';
+		img.src = t.image_url;
+		img.alt = '';
+		li.appendChild(img);
+	}
+	const text = document.createElement('div');
+	text.className = 'result_text';
+	const name = document.createElement('div');
+	name.className = 'result_name';
+	name.textContent = t.name;
+	const sub = document.createElement('div');
+	sub.className = 'result_sub';
+	sub.textContent = [t.artists, t.album].filter(Boolean).join(' · ');
+	text.append(name, sub);
+	// best match the service found on each other service
+	(t.matches || []).forEach(m => {
+		const match = document.createElement('div');
+		match.className = 'result_match';
+		match.textContent = `best match on ${SERVICE_NAMES[m.service] || m.service}: ${m.name} · ${m.artists}`;
+		text.appendChild(match);
+	});
+	li.appendChild(text);
+
+	const btn = document.createElement('button');
+	btn.className = 'result_add';
+	if (t.in_list) {
+		btn.textContent = 'in list';
+		btn.disabled = true;
+	} else {
+		btn.textContent = currentRole === 'owner' ? 'add' : 'suggest';
+		btn.addEventListener('click', () => addTrack(sharedlistId, t, btn));
+	}
+	li.appendChild(btn);
+	return li;
+}
+
+async function submitActions(sharedlistId, actions) {
+	const res = await fetch(`/api/sharedlist/${sharedlistId}/actions`, {
+		method: 'POST',
+		headers: { 'Content-Type': 'application/json' },
+		body: JSON.stringify({ actions })
+	});
+	if (res.status === 401) { handleUnauthorized(res); return null; }
+	const data = await res.json().catch(() => ({}));
+	return { status: res.status, data };
+}
+
+async function addTrack(sharedlistId, track, btn) {
+	const hint = document.getElementById('search_hint');
+	btn.disabled = true;
+	try {
+		const r = await submitActions(sharedlistId, [{ kind: 'add_track', track_id: track.id }]);
+		if (!r) return;
+		if (r.status === 202) {
+			btn.textContent = 'suggested';
+			hint.textContent = `suggested "${track.name}". the owner will approve or reject it under changes.`;
+			loadSuggestions(sharedlistId);
+			return;
+		}
+		const result = (r.data.results || [])[0];
+		if (r.status === 200 && result && result.status === 'applied') {
+			btn.textContent = 'added';
+			hint.textContent = `added "${track.name}" to the end of the list.`;
+			if (reloadTracklist) reloadTracklist();
+			loadSharedlistInfo(sharedlistId);
+			return;
+		}
+		btn.disabled = false;
+		hint.textContent = (result && result.reason) || r.data.error || 'could not add that track.';
+	} catch (err) {
+		console.error('Error adding track:', err);
+		btn.disabled = false;
+		hint.textContent = 'could not add that track.';
+	}
+}
+
+// --- changes: pending suggestions ---
+
+function describeAction(a) {
+	const t = a.track ? `${a.track.name} · ${a.track.artists}` : (a.track_id || '');
+	switch (a.kind) {
+	case 'add_track': return `+ add ${t}`;
+	case 'remove_track': return `- remove ${t}`;
+	case 'move_track': return `~ move ${t} to #${(a.to ?? 0) + 1}`;
+	case 'change_meta': return `~ set ${a.field} to "${a.new}"`;
+	default: return a.kind;
+	}
+}
+
+async function loadSuggestions(sharedlistId) {
+	const btn = document.getElementById('btn_changes');
+	const list = document.getElementById('suggestion_list');
+	const hint = document.getElementById('changes_hint');
+	if (!btn || !list) return;
+	try {
+		const res = await fetch(`/api/sharedlist/${sharedlistId}/suggestions?status=pending`, { cache: 'no-store' });
+		if (res.status === 401) { handleUnauthorized(res); return; }
+		if (!res.ok) { hint.textContent = 'could not load changes'; return; }
+		const items = (await res.json()).items || [];
+		btn.textContent = items.length ? `changes (${items.length})` : 'changes';
+
+		list.innerHTML = '';
+		hint.textContent = items.length ? '' : 'no pending changes.';
+		const me = currentUser ? currentUser.id : -1;
+		items.forEach(s => {
+			const li = document.createElement('li');
+			li.className = 'suggestion';
+			const head = document.createElement('div');
+			head.className = 'suggestion_head';
+			head.textContent = `${s.author_id === me ? 'you' : s.author} suggested`;
+			const when = document.createElement('span');
+			when.className = 'suggestion_when';
+			when.textContent = s.created_at ? s.created_at.split(' ')[0] : '';
+			head.appendChild(when);
+			li.appendChild(head);
+			(s.actions || []).forEach(a => {
+				const line = document.createElement('div');
+				line.className = 'suggestion_action';
+				line.textContent = describeAction(a);
+				li.appendChild(line);
+			});
+			const buttons = document.createElement('div');
+			buttons.className = 'suggestion_buttons';
+			const addButton = (label, decision) => {
+				const b = document.createElement('button');
+				b.textContent = label;
+				b.addEventListener('click', () => decideSuggestion(sharedlistId, s.id, decision));
+				buttons.appendChild(b);
+			};
+			if (currentRole === 'owner') {
+				addButton('approve', 'approve');
+				addButton('reject', 'reject');
+			}
+			if (s.author_id === me) addButton('withdraw', 'withdraw');
+			if (buttons.children.length) li.appendChild(buttons);
+			list.appendChild(li);
+		});
+	} catch (err) {
+		console.error('Error fetching suggestions:', err);
+		hint.textContent = 'could not load changes';
+	}
+}
+
+async function decideSuggestion(sharedlistId, suggestionId, decision) {
+	const hint = document.getElementById('changes_hint');
+	if (decision === 'reject' && !confirm('reject this suggestion?')) return;
+	try {
+		const res = await fetch(`/api/sharedlist/${sharedlistId}/suggestions/${suggestionId}`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ decision })
+		});
+		if (res.status === 401) { handleUnauthorized(res); return; }
+		const data = await res.json().catch(() => ({}));
+		let message = data.error || 'could not update that suggestion';
+		if (res.ok && decision === 'approve') {
+			// some actions can fail on their own (e.g. the track was added meanwhile)
+			const skipped = (data.results || []).filter(r => r.status === 'rejected');
+			message = skipped.length
+				? `approved. skipped ${skipped.length}: ${skipped.map(r => r.reason).join(', ')}`
+				: 'approved.';
+			if (reloadTracklist) reloadTracklist();
+			loadSharedlistInfo(sharedlistId);
+		} else if (res.ok) {
+			message = decision === 'reject' ? 'rejected.' : 'withdrawn.';
+		}
+		await loadSuggestions(sharedlistId); // re-renders the list, then the message goes on top
+		hint.textContent = message;
+	} catch (err) {
+		console.error('Error deciding suggestion:', err);
+		hint.textContent = 'could not update that suggestion';
+	}
 }
 
 async function loadMembers(sharedlistId) {
@@ -503,6 +720,7 @@ function loadSharedlist(sharedlistId) {
 		const limit = 20;
 		let loading = false;
 		tracklistHasNext = true;
+		currentRole = ''; // until sharedlist_info says otherwise
 		bindControls();
 		bindSidebar(sharedlistId);
 		loadSharedlistInfo(sharedlistId);
@@ -526,25 +744,26 @@ function loadSharedlist(sharedlistId) {
 			renderMediaPlayer(spotifyId, trackTitle, trackArtist, trackAlbum); 
 		});
 		const tcontainer = document.querySelector('.tracklist-scroller');
-		const handleScroll = throttle(async () => {
-			let offset = tbody.children.length + 1;
-			if (loading) {
-				return;
+		const nearBottom = () => tcontainer.scrollHeight - tcontainer.scrollTop - tcontainer.clientHeight <= 200;
+		// keep loading batches while the bottom is in reach. this runs on every scroll event
+		// (cheap: the loading flag stops duplicate fetches) and again whenever a batch lands,
+		// so reaching the bottom while a batch is still in flight loads the next one without
+		// another scroll. every returned row is rendered, so the next offset is the row count.
+		async function loadMoreIfNeeded() {
+			while (!loading && tracklistHasNext && document.body.contains(tbody) && nearBottom()) {
+				const before = tbody.children.length;
+				if (!(await fetchBatch(before)) || tbody.children.length === before) break;
 			}
-			if (!tracklistHasNext) {
-				tcontainer.removeEventListener('scroll', handleScroll);
-				return;
-			}
-			const scrollTop = tcontainer.scrollTop;     
-			const scrollHeight = tcontainer.scrollHeight; 
-			const clientHeight = tcontainer.clientHeight; 
-			let delta = scrollHeight - scrollTop - clientHeight 
-			if (delta <= 200) {
-				await fetchBatch(offset);
-			}
-		}, 300);
-		tcontainer.addEventListener('scroll', handleScroll); 
+		}
+		tcontainer.addEventListener('scroll', () => { loadMoreIfNeeded(); });
 		tbody.innerHTML = '';
+		reloadTracklist = async () => {
+			if (!document.body.contains(tbody)) return; // navigated away
+			tbody.innerHTML = '';
+			tracklistHasNext = true;
+			await fetchBatch(0);
+			loadMoreIfNeeded();
+		};
 
 		async function fetchBatch(offset) {
 			let rowIndex = tbody.children.length + 1;
@@ -588,12 +807,11 @@ function loadSharedlist(sharedlistId) {
 			for (let i = 0; i < max; i++) {
 				await sleep(sleep_ms);
 				result = await fetchBatch(0);
-				if (result === true) {
-					return;
-				}
+				if (result === true) break;
 				sleep_ms *= 2;
 			}
 		}
+		if (result === true) loadMoreIfNeeded(); // a tall window may already show the bottom
 	});
 }
 

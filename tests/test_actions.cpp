@@ -71,25 +71,55 @@ int main(int argc, char** argv) {
 	r = sl.apply(id, ALICE, {member(ActionKind::AddMember, CAROL, "owner")});
 	CHECK(lastStatus(r) == "rejected"); // owners can't be minted
 
-	// editor: tracks + meta yes, membership no
-	r = sl.apply(id, BOB, {act(ActionKind::AddTrack, "t4", 0), act(ActionKind::RemoveTrack, "t9")});
-	CHECK(r.ok && r.results.size() == 2 && r.results[0].status == "applied" && r.results[1].status == "rejected");
-	CHECK(r.results[0].id == r.batch_id); // batch named after first action
+	// editor: content only through suggestions an owner approves; membership never
+	r = sl.apply(id, BOB, {act(ActionKind::AddTrack, "t4", 0)});
+	CHECK(!r.ok && r.http == 403); // no direct edits
+	CHECK(canSuggest("editor", act(ActionKind::AddTrack, "t4")));
+	CHECK(!canSuggest("viewer", act(ActionKind::AddTrack, "t4")));
+	CHECK(!canSuggest("editor", member(ActionKind::AddMember, CAROL, "viewer")));
+	long long sid = sl.suggest(id, BOB, {act(ActionKind::AddTrack, "t4", 0), act(ActionKind::RemoveTrack, "t9")});
+	CHECK(sid > 0 && order(id) == "t1,t2,t3"); // nothing applied while pending
+	CHECK(sl.listSuggestions(id, "pending", 10).size() == 1);
+	CHECK(sl.decideSuggestion(id, sid, BOB, "approve", "").http == 403); // authors can't self-approve
+	auto d = sl.decideSuggestion(id, sid, ALICE, "approve", "");
+	CHECK(d.ok && d.applied.results.size() == 2);
+	CHECK(d.applied.results.size() == 2 && d.applied.results[0].status == "applied" && d.applied.results[1].status == "rejected");
+	CHECK(!d.applied.results.empty() && d.applied.results[0].id == d.applied.batch_id); // batch named after first action
 	CHECK(order(id) == "t4,t1,t2,t3");
+	CHECK(sl.history(id, 0, 1000).back().actor_id == BOB); // credited to the author
+	CHECK(sl.decideSuggestion(id, sid, ALICE, "approve", "").http == 409); // never applied twice
+	auto approved = sl.listSuggestions(id, "approved", 10);
+	CHECK(approved.size() == 1 && approved[0].batch_id == d.applied.batch_id && approved[0].decided_by == "alice");
 	r = sl.apply(id, BOB, {member(ActionKind::AddMember, CAROL, "viewer")});
 	CHECK(!r.ok && r.http == 403);
-	r = sl.apply(id, BOB, {act(ActionKind::AddTrack, "t4")});
+	r = sl.apply(id, ALICE, {act(ActionKind::AddTrack, "t4")});
 	CHECK(lastStatus(r) == "rejected"); // already in list
-	r = sl.apply(id, BOB, {act(ActionKind::AddTrack, "nope")});
+	r = sl.apply(id, ALICE, {act(ActionKind::AddTrack, "nope")});
 	CHECK(lastStatus(r) == "rejected"); // unknown track
 
-	// move + meta
+	// reject + withdraw
+	sid = sl.suggest(id, BOB, {act(ActionKind::RemoveTrack, "t1")});
+	CHECK(sl.decideSuggestion(id, sid, ALICE, "withdraw", "").http == 403); // only the author withdraws
+	CHECK(sl.decideSuggestion(id, sid, ALICE, "reject", "keep it").ok);
+	CHECK(order(id) == "t4,t1,t2,t3");
+	CHECK(sl.decideSuggestion(id, sid, BOB, "withdraw", "").http == 409); // already decided
+	sid = sl.suggest(id, BOB, {act(ActionKind::RemoveTrack, "t1")});
+	CHECK(sl.decideSuggestion(id, sid, ALICE, "bogus", "").http == 400);
+	CHECK(sl.decideSuggestion(id, sid, BOB, "withdraw", "").ok);
+	CHECK(sl.decideSuggestion(id, sid, ALICE, "approve", "").http == 409);
+	CHECK(sl.decideSuggestion(id, 999999, ALICE, "approve", "").http == 404);
+	CHECK(sl.listSuggestions(id, "pending", 10).empty());
+	CHECK(sl.listSuggestions(id, "", 10).size() == 3);
+
+	// move (owner, direct) + meta (editor, via suggestion)
 	r = sl.apply(id, ALICE, {act(ActionKind::MoveTrack, "t3", 0)});
 	CHECK(lastStatus(r) == "applied" && order(id) == "t3,t4,t1,t2");
 	Action meta; meta.kind = ActionKind::ChangeMeta; meta.field = "name"; meta.new_value = "mix";
-	CHECK(lastStatus(sl.apply(id, BOB, {meta})) == "applied");
+	d = sl.decideSuggestion(id, sl.suggest(id, BOB, {meta}), ALICE, "approve", "");
+	CHECK(d.ok && lastStatus(d.applied) == "applied");
 	meta.field = "owner_id";
-	CHECK(lastStatus(sl.apply(id, BOB, {meta})) == "rejected"); // whitelist only
+	d = sl.decideSuggestion(id, sl.suggest(id, BOB, {meta}), ALICE, "approve", "");
+	CHECK(d.ok && lastStatus(d.applied) == "rejected"); // whitelist only, even when approved
 
 	// role changes + owner is untouchable; viewer is read-only; anyone can leave
 	CHECK(lastStatus(sl.apply(id, ALICE, {member(ActionKind::ChangeRole, BOB, "viewer")})) == "applied");
@@ -154,6 +184,18 @@ int main(int argc, char** argv) {
 	auto mine = sl.getMemberSharedlists(BOB);
 	CHECK(mine.size() == 1 && mine[0].id == id && mine[0].role == "viewer" && mine[0].track_count == 3);
 	CHECK(sl.getMemberSharedlists(CAROL).empty());
+
+	// spotify search parsing: skips null items, keeps isrc
+	auto found = Sharedlist::parseSpotifySearch(R"({"tracks":{"items":[
+		{"id":"s1","name":"song","duration_ms":1000,"explicit":true,
+		 "album":{"id":"a1","name":"alb","release_date":"2020","images":[{"url":"http://img"}]},
+		 "artists":[{"name":"x"},{"name":"y"}],"external_ids":{"isrc":"USABC1234567"}},
+		null]}})");
+	CHECK(found.size() == 1);
+	CHECK(!found.empty() && found[0].id == "s1" && found[0].isrc == "USABC1234567" && found[0].artists.size() == 2
+		&& found[0].image_url == "http://img" && found[0].explicit_);
+	CHECK(Sharedlist::parseSpotifySearch("{\"error\":{\"status\":401}}").empty());
+	CHECK(Sharedlist::parseSpotifySearch("not json").empty());
 
 	cout << (failures ? "FAILED" : "all passed") << endl;
 	return failures ? 1 : 0;

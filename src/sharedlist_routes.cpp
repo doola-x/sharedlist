@@ -1,6 +1,7 @@
 #include <iostream>
 #include <thread>
 #include <chrono>
+#include <algorithm>
 #include "include/sharedlist_routes.hpp"
 #include "data_types.hpp"
 
@@ -53,7 +54,9 @@ static crow::response errorResponse(int code, const string& msg) {
 void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 
 	// GET  ?since=<action id>&limit=  -> the log, oldest first
-	// POST {"actions":[{"kind":"add_track","track_id":"..","position":0}, ...]} -> one batch
+	// POST {"actions":[{"kind":"add_track","track_id":"..","position":0}, ...]}
+	//   owner  -> applied now as one batch (200)
+	//   editor -> content-only batches become a pending suggestion for an owner (202)
 	CROW_ROUTE(app, "/sharedlist/<int>/actions").methods("GET"_method, "POST"_method)
 	([&](const crow::request& req, int sharedlist_id) {
 		auto& ctx = app.get_context<ScopedRequest>(req);
@@ -93,7 +96,136 @@ void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 			if (!a) return errorResponse(400, "bad action: " + jsonString(entry, "kind"));
 			actions.push_back(std::move(*a));
 		}
+
+		string role = ctx.sharedlist_->roleOf(sharedlist_id, ctx.user_id);
+		bool suggestible = !actions.empty() && role != "owner"
+			&& all_of(actions.begin(), actions.end(), [&](const Action& a) { return canSuggest(role, a); });
+		if (suggestible) {
+			long long id = ctx.sharedlist_->suggest(sharedlist_id, ctx.user_id, actions);
+			if (id < 0) return errorResponse(500, "could not save suggestion");
+			crow::json::wvalue res;
+			res["status"] = "pending";
+			res["suggestion_id"] = id;
+			return crow::response(202, res);
+		}
 		return applyResponse(ctx.sharedlist_->apply(sharedlist_id, ctx.user_id, std::move(actions)));
+	});
+
+	// GET ?status=pending (default) | approved | rejected | withdrawn | all
+	CROW_ROUTE(app, "/sharedlist/<int>/suggestions").methods("GET"_method)
+	([&](const crow::request& req, int sharedlist_id) {
+		auto& ctx = app.get_context<ScopedRequest>(req);
+		if (ctx.user_id < 0) return errorResponse(401, "not signed in");
+		if (ctx.sharedlist_->roleOf(sharedlist_id, ctx.user_id).empty()) return errorResponse(403, "forbidden");
+
+		string status = req.url_params.get("status") ? req.url_params.get("status") : "pending";
+		if (status == "all") status = "";
+		vector<crow::json::wvalue> items;
+		for (auto& s : ctx.sharedlist_->listSuggestions(sharedlist_id, status, 100)) {
+			crow::json::wvalue item;
+			item["id"] = s.id;
+			item["author_id"] = s.author_id;
+			item["author"] = s.author;
+			item["status"] = s.status;
+			item["note"] = s.note;
+			item["created_at"] = s.created_at;
+			item["decided_by"] = s.decided_by;
+			item["decided_at"] = s.decided_at;
+			item["batch_id"] = s.batch_id;
+			vector<crow::json::wvalue> actions;
+			for (auto& a : Sharedlist::suggestionActions(s.actions)) {
+				crow::json::wvalue j = crow::json::load(a.toJson());
+				j["kind"] = kindName(a.kind);
+				if (!a.track_id.empty()) {
+					if (auto t = ctx.sharedlist_->getTrack(a.track_id)) {
+						j["track"]["name"] = t->name;
+						j["track"]["artists"] = t->artists;
+						j["track"]["album"] = t->album;
+						j["track"]["image_url"] = t->image_url;
+					}
+				}
+				actions.push_back(std::move(j));
+			}
+			item["actions"] = crow::json::wvalue(std::move(actions));
+			items.push_back(std::move(item));
+		}
+		crow::json::wvalue res;
+		res["items"] = crow::json::wvalue(std::move(items));
+		return crow::response(200, res);
+	});
+
+	// POST {"decision": "approve" | "reject" | "withdraw", "note": optional}
+	// approve/reject: owner. withdraw: the author. approve applies the batch credited to the author.
+	CROW_ROUTE(app, "/sharedlist/<int>/suggestions/<int>").methods("POST"_method)
+	([&](const crow::request& req, int sharedlist_id, int suggestion_id) {
+		auto& ctx = app.get_context<ScopedRequest>(req);
+		if (ctx.user_id < 0) return errorResponse(401, "not signed in");
+		if (ctx.sharedlist_->roleOf(sharedlist_id, ctx.user_id).empty()) return errorResponse(403, "forbidden");
+
+		auto body = crow::json::load(req.body);
+		string decision = body ? jsonString(body, "decision") : "";
+		string note = body ? jsonString(body, "note") : "";
+		auto r = ctx.sharedlist_->decideSuggestion(sharedlist_id, suggestion_id, ctx.user_id, decision, note);
+		if (!r.ok) return errorResponse(r.http, r.error);
+		if (decision == "approve") return applyResponse(r.applied);
+		crow::json::wvalue res;
+		res["status"] = "success";
+		return crow::response(200, res);
+	});
+
+	// search the signed-in user's own service (spotify for now). results are cached in tracks
+	// so they can be added. each result carries the best match found on other services in
+	// "matches" (none until another service is wired up). ?sharedlist_id= flags in_list.
+	CROW_ROUTE(app, "/search").methods("GET"_method)
+	([&](const crow::request& req) {
+		auto& ctx = app.get_context<ScopedRequest>(req);
+		if (ctx.user_id < 0) return errorResponse(401, "not signed in");
+
+		string query = req.url_params.get("q") ? req.url_params.get("q") : "";
+		if (query.find_first_not_of(" \t") == string::npos) return errorResponse(400, "missing q");
+		int limit = 10;
+		if (auto raw = req.url_params.get("limit")) {
+			try { limit = max(1, min(stoi(raw), 50)); } catch (...) {}
+		}
+
+		unordered_set<string> in_list;
+		if (auto raw = req.url_params.get("sharedlist_id")) {
+			int list_id = -1;
+			try { list_id = stoi(raw); } catch (...) {}
+			if (list_id < 0 || ctx.sharedlist_->roleOf(list_id, ctx.user_id).empty()) return errorResponse(403, "forbidden");
+			in_list = ctx.sharedlist_->trackIdsInList(list_id);
+		}
+
+		string token = ctx.user_->getValidAccessToken(ctx.user_id, *app.get_middleware<ScopedRequest>().http);
+		if (token.empty()) return errorResponse(409, "no linked music service");
+
+		auto tracks = ctx.sharedlist_->searchSpotify(token, query, limit);
+		if (!tracks.empty() && ctx.sharedlist_->addSharedlistTracks(tracks) == -1) {
+			return errorResponse(500, "could not cache search results");
+		}
+
+		vector<crow::json::wvalue> items;
+		for (auto& t : tracks) {
+			crow::json::wvalue item;
+			item["id"] = t.id;
+			item["service"] = "spotify";
+			item["name"] = t.name;
+			string artists;
+			for (size_t i = 0; i < t.artists.size(); i++) artists += (i ? ", " : "") + t.artists[i];
+			item["artists"] = artists;
+			item["album"] = t.album;
+			item["image_url"] = t.image_url;
+			item["duration_ms"] = t.duration_ms;
+			item["explicit"] = t.explicit_;
+			item["isrc"] = t.isrc;
+			item["in_list"] = in_list.count(t.id) > 0;
+			item["matches"] = crow::json::wvalue::list();
+			items.push_back(std::move(item));
+		}
+		crow::json::wvalue res;
+		res["service"] = "spotify";
+		res["items"] = crow::json::wvalue(std::move(items));
+		return crow::response(200, res);
 	});
 
 	// membership. owner adds anyone by username; thin wrappers over add_member /

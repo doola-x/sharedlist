@@ -32,7 +32,15 @@ optional<ActionKind> kindFromName(const string& name);
 // undo of an already-applied action (uses the (filled) fields)
 Action invert(const Action& a);
 
+// content = the list itself (tracks, name/description), as opposed to membership
+bool isContentAction(const Action& a);
+
+// may this role apply the action directly?
 // role: "owner" | "editor" | "viewer" | "" (not a member)
 //     | "invitee": not a member yet, holds a valid invite; may only add themselves
+//     | "approved": an owner approved a suggestion; content actions only
+// editors change content only through suggestions (canSuggest), never directly.
 bool canPerform(const string& role, const Action& a, int actor_id);
+// may this role propose the action for owner approval?
+bool canSuggest(const string& role, const Action& a);
 bool isAssignableRole(const string& role); // editor | viewer; owner is never assignable

@@ -55,7 +55,8 @@ CREATE TABLE IF NOT EXISTS "tracks" (
 	duration_ms integer,
 	image_url text,
 	explicit integer,
-	release_date text
+	release_date text,
+	isrc text
 );
 CREATE TABLE IF NOT EXISTS "spotify_profiles" (
 	user_id integer primary key,
@@ -98,6 +99,22 @@ CREATE TABLE IF NOT EXISTS "sharedlist_actions" (
 	created_at datetime default current_timestamp,
 	foreign key (sharedlist_id) references sharedlists(id) on delete cascade
 );
+-- edits proposed by editors. nothing here touches the list until an owner approves it;
+-- approval applies the actions as one batch in sharedlist_actions (batch_id), credited to the author.
+CREATE TABLE IF NOT EXISTS "sharedlist_suggestions" (
+	id integer primary key autoincrement,
+	sharedlist_id integer not null,
+	author_id integer not null,
+	actions text not null,
+	status text not null default 'pending' check (status in ('pending', 'approved', 'rejected', 'withdrawn')),
+	note text,
+	created_at datetime default current_timestamp,
+	decided_by integer,
+	decided_at datetime,
+	batch_id integer,
+	foreign key (sharedlist_id) references sharedlists(id) on delete cascade,
+	foreign key (author_id) references users(id) on delete cascade
+);
 CREATE TABLE IF NOT EXISTS "sharedlist_invites" (
 	id integer primary key autoincrement,
 	sharedlist_id integer not null,
@@ -115,3 +132,5 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_token ON sessions(session_token);
 CREATE INDEX IF NOT EXISTS idx_sharedlist_tracks_position ON sharedlist_tracks(sharedlist_id, position);
 CREATE INDEX IF NOT EXISTS idx_sharedlist_members_user ON sharedlist_members(user_id);
 CREATE INDEX IF NOT EXISTS idx_actions_list ON sharedlist_actions(sharedlist_id, id);
+CREATE INDEX IF NOT EXISTS idx_suggestions_list ON sharedlist_suggestions(sharedlist_id, status);
+CREATE INDEX IF NOT EXISTS idx_tracks_isrc ON tracks(isrc);

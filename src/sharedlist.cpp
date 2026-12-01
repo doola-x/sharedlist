@@ -75,7 +75,7 @@ vector<SharedlistTrackModel> Sharedlist::fetchSpotifyTracks(
 	const string& origin_id
 ) const {
 	const string url = SPOTIFY_BASE_URL + "playlists/" + origin_id +
-		"/items?fields=next,total,items(item(album(id,name,release_date,images),artists(id,name),id,name,duration_ms,explicit))";
+		"/items?fields=next,total,items(item(album(id,name,release_date,images),artists(id,name),id,name,duration_ms,explicit,external_ids))";
 	string response = http->request(url, "GET", "", "", "", user_token);
 
 	auto tracks = crow::json::load(response);
@@ -125,11 +125,12 @@ int Sharedlist::saveSharedlistMeta(int sharedlist_id, const SharedlistMetaModel&
 
 int Sharedlist::addSharedlistTracks(const vector<SharedlistTrackModel>& tracks_vec) const {
 	// upsert so tracks cached before the metadata columns existed get backfilled
-	const string sql = "insert into tracks (origin_id, spotify_id, name, artists, album, album_id, duration_ms, image_url, explicit, release_date)"
-		" values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+	const string sql = "insert into tracks (origin_id, spotify_id, name, artists, album, album_id, duration_ms, image_url, explicit, release_date, isrc)"
+		" values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 		" on conflict(origin_id) do update set name = excluded.name, artists = excluded.artists, album = excluded.album,"
 		" album_id = excluded.album_id, duration_ms = excluded.duration_ms, image_url = excluded.image_url,"
-		" explicit = excluded.explicit, release_date = excluded.release_date";
+		" explicit = excluded.explicit, release_date = excluded.release_date,"
+		" isrc = coalesce(nullif(excluded.isrc, ''), tracks.isrc)";
 
 	int failed = 0;
 	db->execute("BEGIN");
@@ -140,7 +141,8 @@ int Sharedlist::addSharedlistTracks(const vector<SharedlistTrackModel>& tracks_v
 			artists_str += track.artists[i];
 		}
 		DbParams params = {track.id, track.id, track.name, artists_str, track.album, track.albumId,
-			static_cast<int64_t>(track.duration_ms), track.image_url, static_cast<int>(track.explicit_), track.release_date};
+			static_cast<int64_t>(track.duration_ms), track.image_url, static_cast<int>(track.explicit_), track.release_date,
+			track.isrc};
 		if (db->prepareStatement(sql, params) == 1) failed++;
 	}
 	db->execute("COMMIT");
@@ -510,4 +512,130 @@ Sharedlist::ApplyResult Sharedlist::applyAs(int list_id, int actor_id, string ro
 	db->execute("COMMIT");
 	out.ok = true;
 	return out;
+}
+
+// --- suggestions ---
+
+static string actionsToJson(const vector<Action>& actions) {
+	vector<crow::json::wvalue> items;
+	for (auto& a : actions) {
+		crow::json::wvalue item;
+		item["kind"] = kindName(a.kind);
+		item["payload"] = crow::json::load(a.toJson());
+		items.push_back(std::move(item));
+	}
+	return crow::json::wvalue(std::move(items)).dump();
+}
+
+vector<Action> Sharedlist::suggestionActions(const string& actions_json) {
+	vector<Action> out;
+	auto body = crow::json::load(actions_json);
+	if (!body || body.t() != crow::json::type::List) return out;
+	for (auto& item : body) {
+		if (!item.has("kind") || !item.has("payload")) continue;
+		auto a = Action::fromRecord(item["kind"].s(), crow::json::wvalue(item["payload"]).dump());
+		if (a) out.push_back(std::move(*a));
+	}
+	return out;
+}
+
+long long Sharedlist::suggest(int list_id, int author_id, const vector<Action>& actions) const {
+	if (actions.empty()) return -1;
+	const string sql = "insert into sharedlist_suggestions (sharedlist_id, author_id, actions) values (?, ?, ?)";
+	if (db->prepareStatement(sql, {list_id, author_id, actionsToJson(actions)}) == 1) return -1;
+	return db->lastInsertId();
+}
+
+vector<SuggestionModel> Sharedlist::listSuggestions(int list_id, const string& status, int limit) const {
+	const string sql =
+		"select s.id, s.author_id, coalesce(sp.display_name, u.username, ''), s.actions, s.status,"
+		" coalesce(s.note, ''), coalesce(s.created_at, ''), coalesce(dsp.display_name, du.username, ''),"
+		" coalesce(s.decided_at, ''), coalesce(s.batch_id, 0)"
+		" from sharedlist_suggestions s"
+		" left join users u on u.id = s.author_id"
+		" left join spotify_profiles sp on sp.user_id = s.author_id"
+		" left join users du on du.id = s.decided_by"
+		" left join spotify_profiles dsp on dsp.user_id = s.decided_by"
+		" where s.sharedlist_id = ? and (? = '' or s.status = ?)"
+		" order by s.id desc limit ?";
+	return db->query<SuggestionModel>(sql, {list_id, status, status, limit});
+}
+
+Sharedlist::DecideResult Sharedlist::decideSuggestion(int list_id, long long suggestion_id, int actor_id,
+		const string& decision, const string& note) const {
+	DecideResult out;
+	auto fail = [&](int http, const string& error) { out.http = http; out.error = error; return out; };
+
+	auto rows = db->query<SuggestionModel>(
+		"select id, author_id, '', actions, status, '', '', '', '', 0 from sharedlist_suggestions"
+		" where id = ? and sharedlist_id = ?", {static_cast<int64_t>(suggestion_id), list_id});
+	if (rows.size() != 1) return fail(404, "no such suggestion");
+	const SuggestionModel& s = rows[0];
+
+	string role = roleOf(list_id, actor_id);
+	if (decision == "withdraw") {
+		if (s.author_id != actor_id) return fail(403, "only the author can withdraw a suggestion");
+	} else if (decision == "approve" || decision == "reject") {
+		if (role != "owner") return fail(403, "only an owner can approve or reject");
+	} else {
+		return fail(400, "decision must be approve, reject, or withdraw");
+	}
+
+	// claim it: only one decision ever lands, even with two owners clicking at once
+	string new_status = decision == "approve" ? "approved" : decision == "reject" ? "rejected" : "withdrawn";
+	const string claim = "update sharedlist_suggestions set status = ?, note = ?, decided_by = ?,"
+		" decided_at = current_timestamp where id = ? and status = 'pending'";
+	if (db->prepareStatement(claim, {new_status, note, actor_id, static_cast<int64_t>(suggestion_id)}) == 1) {
+		return fail(500, "db error");
+	}
+	if (db->changes() == 0) return fail(409, "suggestion was already " + s.status);
+
+	if (decision == "approve") {
+		// credited to the author, authorized by the approval. per-action conflicts (already in
+		// list, ...) are logged as rejected like any batch; only a db failure undoes the claim.
+		out.applied = applyAs(list_id, s.author_id, "approved", suggestionActions(s.actions));
+		if (!out.applied.ok) {
+			db->prepareStatement("update sharedlist_suggestions set status = 'pending', note = null,"
+				" decided_by = null, decided_at = null where id = ?", {static_cast<int64_t>(suggestion_id)});
+			return fail(out.applied.http, out.applied.error);
+		}
+		db->prepareStatement("update sharedlist_suggestions set batch_id = ? where id = ?",
+			{static_cast<int64_t>(out.applied.batch_id), static_cast<int64_t>(suggestion_id)});
+	}
+	out.ok = true;
+	return out;
+}
+
+// --- catalog ---
+
+vector<SharedlistTrackModel> Sharedlist::parseSpotifySearch(const string& body) {
+	vector<SharedlistTrackModel> out;
+	auto res = crow::json::load(body);
+	if (!res || !res.has("tracks") || !res["tracks"].has("items")) return out;
+	for (auto& item : res["tracks"]["items"]) {
+		if (item.t() != crow::json::type::Object || jsonString(item, "id").empty()) continue;
+		out.push_back(SharedlistTrackModel::fromJson(item));
+	}
+	return out;
+}
+
+vector<SharedlistTrackModel> Sharedlist::searchSpotify(const string& user_token, const string& query, int limit) const {
+	char* q = curl_easy_escape(nullptr, query.c_str(), static_cast<int>(query.size()));
+	string url = SPOTIFY_BASE_URL + "search?type=track&limit=" + to_string(limit) + "&q=" + (q ? q : "");
+	curl_free(q);
+	return parseSpotifySearch(http->request(url, "GET", "", "", "", user_token));
+}
+
+optional<TrackModel> Sharedlist::getTrack(const string& origin_id) const {
+	auto rows = db->query<TrackModel>(
+		"select coalesce(name, ''), coalesce(artists, ''), coalesce(album, ''), coalesce(spotify_id, ''),"
+		" coalesce(duration_ms, 0), coalesce(image_url, ''), coalesce(explicit, 0)"
+		" from tracks where origin_id = ?", {origin_id});
+	if (rows.empty()) return nullopt;
+	return rows[0];
+}
+
+unordered_set<string> Sharedlist::trackIdsInList(int list_id) const {
+	auto order = loadOrder(db, list_id);
+	return unordered_set<string>(order.begin(), order.end());
 }

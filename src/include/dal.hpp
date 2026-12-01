@@ -73,6 +73,8 @@ public:
 	}
 	void close();
 	int64_t lastInsertId() const { return sqlite3_last_insert_rowid(db); }
+	// rows changed by the last insert/update/delete on this connection
+	int changes() const { return sqlite3_changes(db); }
 
 private:
 	sqlite3 *db;

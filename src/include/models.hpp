@@ -214,6 +214,7 @@ struct SharedlistTrackModel {
     string image_url;
     bool explicit_ = false;
     string release_date;
+    string isrc; // international recording code: the cross-service match key
 
     static SharedlistTrackModel fromJson(const crow::json::rvalue& item) {
             SharedlistTrackModel track;
@@ -225,6 +226,7 @@ struct SharedlistTrackModel {
             track.release_date = jsonString(item["album"], "release_date");
             if (item.has("duration_ms")) track.duration_ms = item["duration_ms"].i();
             if (item.has("explicit")) track.explicit_ = item["explicit"].b();
+            if (item.has("external_ids")) track.isrc = jsonString(item["external_ids"], "isrc");
 
             for (auto& artist : item["artists"]) {
                     track.artists.push_back(artist["name"].s());
@@ -294,4 +296,35 @@ struct ActionRecordModel {
 	}
 };
 
+// one editor suggestion, with display names resolved
+struct SuggestionModel {
+	long long id = 0;
+	int author_id = 0;
+	string author;
+	string actions; // JSON array of {"kind", "payload"}
+	string status;
+	string note;
+	string created_at;
+	string decided_by;
+	string decided_at;
+	long long batch_id = 0;
 
+	static SuggestionModel fromRow(sqlite3_stmt* stmt) {
+		auto text = [&](int i) {
+			const unsigned char* t = sqlite3_column_text(stmt, i);
+			return t ? string(reinterpret_cast<const char*>(t)) : string();
+		};
+		SuggestionModel s;
+		s.id = sqlite3_column_int64(stmt, 0);
+		s.author_id = sqlite3_column_int(stmt, 1);
+		s.author = text(2);
+		s.actions = text(3);
+		s.status = text(4);
+		s.note = text(5);
+		s.created_at = text(6);
+		s.decided_by = text(7);
+		s.decided_at = text(8);
+		s.batch_id = sqlite3_column_int64(stmt, 9);
+		return s;
+	}
+};

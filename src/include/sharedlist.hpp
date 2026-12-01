@@ -3,6 +3,8 @@
 #include "http_client.hpp"
 #include "models.hpp"
 #include "actions.hpp"
+#include <optional>
+#include <unordered_set>
 
 using namespace std;
 
@@ -47,6 +49,27 @@ public:
 		vector<ActionResult> results;
 	};
 	ApplyResult apply(int sharedlist_id, int actor_id, vector<Action> actions) const;
+
+	// suggestions: editors propose content actions; an owner approves (applies them as one
+	// batch credited to the author) or rejects. the author may withdraw while pending.
+	long long suggest(int sharedlist_id, int author_id, const vector<Action>& actions) const; // id, or -1
+	vector<SuggestionModel> listSuggestions(int sharedlist_id, const string& status, int limit) const; // status "" = any
+	struct DecideResult {
+		bool ok = false;
+		int http = 200;
+		string error;
+		ApplyResult applied; // filled for approve
+	};
+	// decision: "approve" | "reject" (owner) | "withdraw" (author)
+	DecideResult decideSuggestion(int sharedlist_id, long long suggestion_id, int actor_id,
+		const string& decision, const string& note) const;
+	static vector<Action> suggestionActions(const string& actions_json);
+
+	// catalog
+	vector<SharedlistTrackModel> searchSpotify(const string& user_token, const string& query, int limit) const;
+	static vector<SharedlistTrackModel> parseSpotifySearch(const string& body);
+	optional<TrackModel> getTrack(const string& origin_id) const;
+	unordered_set<string> trackIdsInList(int sharedlist_id) const;
 	vector<ActionRecordModel> history(int sharedlist_id, long long since_id, int limit) const;
 private:
 	// apply() minus the up-front membership lookup: role is whatever authorizes this batch
