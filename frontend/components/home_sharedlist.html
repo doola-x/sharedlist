@@ -4,7 +4,7 @@
             <button id="btn_members">members</button>
     </div> 
 	<div class="user-panel">
-        <div class="metadata">
+        <div id="panel_metadata" class="metadata">
 		    <img id="info_cover" class="info_cover" alt="" hidden>
             <div id="info_name" class="info_name"></div>
             <div id="info_description" class="info_description"></div>
@@ -21,7 +21,15 @@
                 <dd id="info_created"></dd>
             </dl>
         </div>
-        <div class="members">
+        <div id="panel_members" class="members" hidden>
+            <ul id="member_list" class="member_list"></ul>
+            <div id="invite_controls" class="invite_controls" hidden>
+                <button id="btn_invite">create invite link</button>
+                <input id="invite_link" class="invite_link" type="text" readonly hidden>
+                <div id="invite_status" class="invite_status"></div>
+                <button id="btn_revoke">revoke all invites</button>
+            </div>
+            <button id="btn_leave" class="btn_leave" hidden>leave sharedlist</button>
         </div>
 	</div>
 </div>

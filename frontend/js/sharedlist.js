@@ -165,6 +165,171 @@ async function loadSharedlistInfo(sharedlistId) {
 	}
 }
 
+// --- members / invites ---
+
+function showSidebarPanel(which) {
+	const metadata = document.getElementById('panel_metadata');
+	const members = document.getElementById('panel_members');
+	if (!metadata || !members) return;
+	metadata.hidden = which !== 'metadata';
+	members.hidden = which !== 'members';
+	document.getElementById('btn_metadata').classList.toggle('active', which === 'metadata');
+	document.getElementById('btn_members').classList.toggle('active', which === 'members');
+}
+
+function bindSidebar(sharedlistId) {
+	document.getElementById('btn_metadata').addEventListener('click', () => showSidebarPanel('metadata'));
+	document.getElementById('btn_members').addEventListener('click', () => {
+		showSidebarPanel('members');
+		loadMembers(sharedlistId);
+	});
+	document.getElementById('btn_invite').addEventListener('click', () => createInvite(sharedlistId));
+	document.getElementById('btn_revoke').addEventListener('click', () => revokeInvites(sharedlistId));
+	document.getElementById('btn_leave').addEventListener('click', () => {
+		if (!currentUser) return;
+		if (!confirm('leave this sharedlist? you will need a new invite to rejoin.')) return;
+		removeMember(sharedlistId, currentUser.id, true);
+	});
+	document.getElementById('invite_link').addEventListener('focus', e => e.target.select());
+	showSidebarPanel('metadata');
+}
+
+async function loadMembers(sharedlistId) {
+	const list = document.getElementById('member_list');
+	if (!list) return;
+	try {
+		const res = await fetch(`/api/sharedlist_members?sharedlist_id=${sharedlistId}`, { cache: 'no-store' });
+		if (res.status === 401) { handleUnauthorized(res); return; }
+		if (!res.ok) { list.textContent = 'could not load members'; return; }
+		const members = (await res.json()).items || [];
+		const me = currentUser ? currentUser.id : -1;
+		const amOwner = members.some(m => m.user_id === me && m.role === 'owner');
+
+		list.innerHTML = '';
+		members.forEach(m => {
+			const li = document.createElement('li');
+			li.className = 'member';
+			if (m.image_url) {
+				const img = document.createElement('img');
+				img.className = 'member_avatar';
+				img.src = m.image_url;
+				img.alt = '';
+				li.appendChild(img);
+			}
+			const name = document.createElement('span');
+			name.className = 'member_name';
+			name.textContent = m.name + (m.user_id === me ? ' (you)' : '');
+			li.appendChild(name);
+			if (m.role === 'owner') {
+				const tag = document.createElement('span');
+				tag.className = 'member_role';
+				tag.textContent = 'owner';
+				li.appendChild(tag);
+			} else if (amOwner) {
+				const btn = document.createElement('button');
+				btn.className = 'member_remove';
+				btn.textContent = 'remove';
+				btn.addEventListener('click', () => {
+					if (confirm(`remove ${m.name} from this sharedlist?`)) removeMember(sharedlistId, m.user_id, false);
+				});
+				li.appendChild(btn);
+			}
+			list.appendChild(li);
+		});
+
+		document.getElementById('invite_controls').hidden = !amOwner;
+		document.getElementById('btn_leave').hidden = amOwner || !members.some(m => m.user_id === me);
+	} catch (err) {
+		console.error('Error fetching members:', err);
+		list.textContent = 'could not load members';
+	}
+}
+
+async function createInvite(sharedlistId) {
+	const status = document.getElementById('invite_status');
+	const input = document.getElementById('invite_link');
+	status.textContent = '';
+	try {
+		const res = await fetch('/api/sharedlist_invite', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ sharedlist_id: Number(sharedlistId) })
+		});
+		if (res.status === 401) { handleUnauthorized(res); return; }
+		if (!res.ok) { status.textContent = 'could not create an invite'; return; }
+		const data = await res.json();
+		input.value = `${location.origin}${location.pathname}#/join/${data.token}`;
+		input.hidden = false;
+		const expires = new Date(data.expires_at * 1000).toLocaleDateString();
+		// clipboard needs a secure context; the field stays selectable either way
+		try {
+			await navigator.clipboard.writeText(input.value);
+			status.textContent = `copied! expires ${expires}`;
+		} catch (e) {
+			input.select();
+			status.textContent = `expires ${expires}`;
+		}
+	} catch (err) {
+		console.error('Error creating invite:', err);
+		status.textContent = 'could not create an invite';
+	}
+}
+
+async function revokeInvites(sharedlistId) {
+	if (!confirm('revoke every invite link for this sharedlist? people who already joined stay members.')) return;
+	const status = document.getElementById('invite_status');
+	try {
+		const res = await fetch(`/api/sharedlist_invite?sharedlist_id=${sharedlistId}`, { method: 'DELETE' });
+		if (res.status === 401) { handleUnauthorized(res); return; }
+		status.textContent = res.ok ? 'all invite links revoked' : 'could not revoke invites';
+		if (res.ok) {
+			const input = document.getElementById('invite_link');
+			input.value = '';
+			input.hidden = true;
+		}
+	} catch (err) {
+		console.error('Error revoking invites:', err);
+		status.textContent = 'could not revoke invites';
+	}
+}
+
+async function removeMember(sharedlistId, userId, leaving) {
+	try {
+		const res = await fetch(`/api/sharedlist_members?sharedlist_id=${sharedlistId}&user_id=${userId}`, { method: 'DELETE' });
+		if (res.status === 401) { handleUnauthorized(res); return; }
+		if (!res.ok) {
+			const body = await res.json().catch(() => ({}));
+			alert(body.error || 'could not remove member');
+			return;
+		}
+		if (leaving) navigate('#/');
+		else loadMembers(sharedlistId);
+	} catch (err) {
+		console.error('Error removing member:', err);
+	}
+}
+
+async function joinSharedlist(token) {
+	const box = document.getElementById('app-content');
+	box.innerHTML = '<div class="join-status"><span>joining sharedlist...</span></div>';
+	const say = text => { box.querySelector('.join-status span').textContent = text; };
+	try {
+		const res = await fetch('/api/sharedlist_join', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ token })
+		});
+		if (res.status === 401) { handleUnauthorized(res); return; }
+		if (!res.ok) { say('this invite link is invalid or has expired. ask the owner for a new one.'); return; }
+		const data = await res.json();
+		// replace, so back doesn't land on the join link again
+		location.replace(`#/sharedlist/${data.sharedlist_id}`);
+	} catch (err) {
+		console.error('Error joining sharedlist:', err);
+		say('could not join, try again in a moment.');
+	}
+}
+
 function bindControls() {
 	const on = (id, ev, fn) => document.getElementById(id).addEventListener(ev, fn);
 	on('btn_prev', 'click', () => selectAdjacentTrack(-1));
@@ -274,6 +439,7 @@ function loadSharedlist(sharedlistId) {
 		let loading = false;
 		tracklistHasNext = true;
 		bindControls();
+		bindSidebar(sharedlistId);
 		loadSharedlistInfo(sharedlistId);
 		const tbody = document.querySelector('.tracklist tbody');
 		tbody.addEventListener('click', (e) => {
@@ -565,6 +731,11 @@ function showWelcome() {
 	document.getElementById('signout').hidden = true;
 	setActiveNav(null);
 	document.getElementById('app-content').innerHTML = welcomeHtml;
+	// a signed-out invitee keeps the join hash; route() picks it up after sign-in
+	if (location.hash.startsWith('#/join/')) {
+		const panel = document.querySelector('.welcome-panel span');
+		if (panel) panel.textContent = 'you were invited to a sharedlist! sign in or sign up to join.';
+	}
 }
 
 function navigate(hash) {
@@ -572,14 +743,17 @@ function navigate(hash) {
 	else location.hash = hash;
 }
 
-// #/ | #/playlists | #/sharedlist/<id> | #/<any other component>
+// #/ | #/playlists | #/sharedlist/<id> | #/join/<token> | #/<any other component>
 function route() {
 	if (!currentUser) { showWelcome(); return; }
 	document.getElementById('signout').hidden = false;
 
-	const m = location.hash.match(/^#\/([a-z_]*)(?:\/(\d+))?$/) || [];
+	const m = location.hash.match(/^#\/([a-z_]*)(?:\/([A-Za-z0-9]+))?$/) || [];
 	const page = m[1] || 'home';
-	if (page === 'sharedlist' && m[2]) {
+	if (page === 'join' && m[2]) {
+		setActiveNav(null);
+		joinSharedlist(m[2]);
+	} else if (page === 'sharedlist' && /^\d+$/.test(m[2] || '')) {
 		setActiveNav('playlists');
 		loadSharedlist(m[2]);
 	} else if (page === 'playlists') {
