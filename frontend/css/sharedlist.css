@@ -1072,6 +1072,42 @@ below 760px the two-column pages stack into one column.
 	td { font-size: 11px; padding: 10px 6px; }
 	td.track_album, td.song_select { display: none; }
 
+	/* more breathing room than the desktop panels need */
+	.sidebar,
+	.main-panel { margin: 14px 18px 8px 12px; }
+	.sidebar .user-panel { margin: 16px 14px; }
+	.sidebar .user-panel ul.my_sharedlists li.my_sharedlist { margin-top: 18px; }
+	.my_sharedlist_name { line-height: 1.6; }
+	.my_sharedlist_sub { margin-top: 2px; }
+
+	/* home: greeting first, then the spotify status / call to action */
+	.main-panel:has(#greeting) {
+		display: flex;
+		flex-direction: column;
+		padding-bottom: 8px;
+	}
+	.main-panel #greeting { order: -1; padding: 18px 14px 6px; line-height: 1.5; }
+	.spotify_linked { padding: 8px 14px 12px; gap: 10px; }
+	.spotify_linked a { font-size: 11px; line-height: 1.9; }
+
+	/* welcome */
+	.welcome { height: auto; padding: 16px 0 32px; }
+	.welcome-panel {
+		width: 86%;
+		height: auto;
+		margin-top: 28px;
+		padding: 32px 16px;
+		box-sizing: border-box;
+	}
+	.welcome-panel span {
+		display: block;
+		top: 0;
+		font-size: 14px;
+		line-height: 1.9;
+	}
+	.login-signup { height: auto; padding-top: 12px; }
+	.login-signup button { width: 60%; height: 44px; margin-top: 22px; }
+
 	/* forms + modals */
 	.signup { width: 90%; left: 5%; }
 	.success-modal, .error-modal, .hint-modal {
