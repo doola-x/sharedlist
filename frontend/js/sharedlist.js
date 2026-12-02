@@ -146,7 +146,7 @@ function renderNowPlaying(np) {
 	if (np.id) {
 		const tbody = document.querySelector('.tracklist tbody');
 		const row = tbody && [...tbody.querySelectorAll('tr.tracklist_item')]
-			.find(r => r.querySelector('.spotify_id')?.textContent === np.id);
+			.find(r => r.querySelector('.spotify_id')?.textContent === np.id || r.querySelector('.apple_id')?.textContent === np.id);
 		if (row && !row.classList.contains('row-selected')) {
 			tbody.querySelectorAll('.row-selected').forEach(r => r.classList.remove('row-selected'));
 			row.classList.add('row-selected');
@@ -198,7 +198,8 @@ function pickDevice(devices) {
 function setDeviceLabel() {
 	const btn = document.getElementById('btn_device');
 	if (!btn) return;
-	const name = playbackMode === 'browser' ? 'this browser' : (remoteDevice ? remoteDevice.name : 'choose device');
+	const name = playbackMode === 'apple' ? 'apple music'
+		: playbackMode === 'browser' ? 'this browser' : (remoteDevice ? remoteDevice.name : 'choose device');
 	btn.textContent = `on: ${name} \u25BE`;
 }
 
@@ -217,11 +218,88 @@ function showNoDevice(trackId) {
 }
 
 // the tapped row and the rows after it, as spotify ids
-function queueFromRow(row) {
+// a row's id on one service ("" when the track isn't on it)
+const rowId = (row, service) => row.querySelector(service === 'apple' ? '.apple_id' : '.spotify_id')?.textContent || '';
+
+// the tapped row and the rows after it, as ids on `service` (rows not on it are skipped)
+function queueFromRow(row, service = 'spotify') {
 	const rows = [...row.parentElement.querySelectorAll('tr.tracklist_item')];
 	return rows.slice(rows.indexOf(row), rows.indexOf(row) + REMOTE_QUEUE)
-		.map(r => r.querySelector('.spotify_id')?.textContent)
+		.map(r => rowId(r, service))
 		.filter(Boolean);
+}
+
+// --- apple music playback (MusicKit JS, in the page) ---
+// users whose default service is apple music play through MusicKit; everyone else through
+// spotify (the in-page player, or a connect device on phones).
+function playbackService() {
+	return currentUser?.default_service === 'apple' && currentUser?.services?.apple?.linked ? 'apple' : 'spotify';
+}
+
+let appleMusic = null;
+let appleEventsBound = false;
+
+async function appleInstance() {
+	const music = await prepareAppleMusic();
+	appleMusic = music;
+	if (!appleEventsBound) {
+		appleEventsBound = true;
+		const update = () => renderAppleState();
+		music.addEventListener('playbackStateDidChange', update);
+		music.addEventListener('nowPlayingItemDidChange', update);
+		music.addEventListener('mediaPlaybackError', e => {
+			console.error('apple music playback error', e);
+			const sel = document.getElementById('selected');
+			if (sel) sel.textContent = "apple music couldn't play that track";
+		});
+	}
+	return music;
+}
+
+function renderAppleState() {
+	if (playbackMode !== 'apple' || !appleMusic) return;
+	const item = appleMusic.nowPlayingItem;
+	if (!item) return;
+	const attrs = item.attributes || {};
+	const art = attrs.artwork?.url ? attrs.artwork.url.replace('{w}', '300').replace('{h}', '300') : '';
+	const playing = appleMusic.playbackState === MusicKit.PlaybackStates.playing;
+	const durationMs = (appleMusic.currentPlaybackDuration || 0) * 1000 || attrs.durationInMillis || 0;
+	renderNowPlaying({
+		id: item.id, name: attrs.name || item.title || '', artists: attrs.artistName || '', album: attrs.albumName || '',
+		image: art, paused: !playing, position: (appleMusic.currentPlaybackTime || 0) * 1000, duration: durationMs,
+	});
+	const sel = document.getElementById('selected');
+	if (sel && playing) sel.textContent = `${attrs.name || ''} - ${attrs.artistName || ''}`;
+}
+
+async function applePlay(ids) {
+	const title = document.getElementById('selected');
+	try {
+		const music = await appleInstance();
+		// a browser that hasn't approved apple music yet (a new device) asks once, from this click
+		if (!music.isAuthorized) await music.authorize();
+		await music.setQueue({ songs: ids, startWith: 0 });
+		await music.play();
+	} catch (err) {
+		console.error('apple music playback failed', err);
+		title.textContent = "apple music couldn't start playing";
+		const storefront = (currentUser?.services?.apple?.region || 'us').toLowerCase();
+		if (ids[0]) {
+			const link = document.createElement('a');
+			link.className = 'open_in_service';
+			link.href = `https://music.apple.com/${storefront}/song/${encodeURIComponent(ids[0])}`;
+			link.target = '_blank';
+			link.rel = 'noopener';
+			link.textContent = 'open in apple music \u2197';
+			title.append(' \u00b7 ', link);
+		}
+	}
+}
+
+async function appleCommand(fn) {
+	if (!appleMusic) return;
+	try { await fn(appleMusic); } catch (err) { console.error('apple music command failed', err); }
+	renderAppleState();
 }
 
 async function remotePlay(ids) {
@@ -298,6 +376,19 @@ async function toggleDeviceMenu() {
 	const menu = document.getElementById('device_menu');
 	if (!menu) return;
 	if (!menu.hidden) { menu.hidden = true; return; }
+	if (playbackMode === 'apple') {
+		menu.innerHTML = '';
+		const hint = document.createElement('div');
+		hint.className = 'device_hint';
+		hint.textContent = 'playing through apple music in this page. to use spotify instead, change your default service in settings.';
+		const go = document.createElement('button');
+		go.type = 'button';
+		go.textContent = 'open settings';
+		go.addEventListener('click', () => { menu.hidden = true; navigate('#/settings'); });
+		menu.append(hint, go);
+		menu.hidden = false;
+		return;
+	}
 	menu.innerHTML = '<div class="device_hint">looking for devices...</div>';
 	menu.hidden = false;
 	const devices = await listDevices();
@@ -689,6 +780,11 @@ function renderSearchResult(sharedlistId, t) {
 }
 
 function playSearchResult(t, li) {
+	if (playbackMode === 'apple') {
+		// search results come from spotify; their apple version is only known once added
+		document.getElementById('selected').textContent = 'search plays through spotify for now. add the track to play it with apple music.';
+		return;
+	}
 	document.querySelectorAll('.search_result.playing').forEach(r => r.classList.remove('playing'));
 	li.classList.add('playing');
 	// it isn't a row of the list, so nothing in the table is "current"
@@ -1387,28 +1483,36 @@ async function joinSharedlist(token) {
 function bindControls() {
 	const on = (id, ev, fn) => document.getElementById(id).addEventListener(ev, fn);
 	const remote = () => playbackMode === 'remote';
+	const apple = () => playbackMode === 'apple';
 	// remote devices hold the queued list themselves, so next/previous go to spotify;
 	// the in-page player plays one track at a time, so it steps through our rows
-	on('btn_prev', 'click', () => remote() ? remoteCommand('me/player/previous', 'POST') : selectAdjacentTrack(-1));
-	on('btn_next', 'click', () => remote() ? remoteCommand('me/player/next', 'POST') : selectAdjacentTrack(1));
+	// apple music, like a remote device, holds the queue itself
+	on('btn_prev', 'click', () => apple() ? appleCommand(m => m.skipToPreviousItem())
+		: remote() ? remoteCommand('me/player/previous', 'POST') : selectAdjacentTrack(-1));
+	on('btn_next', 'click', () => apple() ? appleCommand(m => m.skipToNextItem())
+		: remote() ? remoteCommand('me/player/next', 'POST') : selectAdjacentTrack(1));
 	on('btn_toggle', 'click', () => {
+		if (apple()) { appleCommand(m => m.playbackState === MusicKit.PlaybackStates.playing ? m.pause() : m.play()); return; }
 		if (!remote()) { if (spotifyPlayer) spotifyPlayer.togglePlay(); return; }
 		playbackPaused ? remoteCommand('me/player/play', 'PUT') : remoteCommand('me/player/pause', 'PUT');
 	});
 	on('seek', 'input', e => { seeking = true; document.getElementById('time_pos').textContent = fmtTime(+e.target.value); });
 	on('seek', 'change', e => {
 		seeking = false;
-		if (remote()) remoteCommand(`me/player/seek?position_ms=${Math.round(+e.target.value)}`, 'PUT');
+		if (apple()) appleCommand(m => m.seekToTime(+e.target.value / 1000));
+		else if (remote()) remoteCommand(`me/player/seek?position_ms=${Math.round(+e.target.value)}`, 'PUT');
 		else if (spotifyPlayer) spotifyPlayer.seek(+e.target.value);
 	});
 	on('volume', 'input', e => {
-		if (remote()) remoteCommand(`me/player/volume?volume_percent=${Math.round(+e.target.value)}`, 'PUT');
+		if (apple()) appleCommand(m => { m.volume = +e.target.value / 100; });
+		else if (remote()) remoteCommand(`me/player/volume?volume_percent=${Math.round(+e.target.value)}`, 'PUT');
 		else if (spotifyPlayer) spotifyPlayer.setVolume(+e.target.value / 100);
 	});
 	on('btn_device', 'click', toggleDeviceMenu);
 	setDeviceLabel();
 	// the page was re-rendered: pull current state into the fresh DOM
-	if (remote()) pollRemoteSoon();
+	if (apple()) renderAppleState();
+	else if (remote()) pollRemoteSoon();
 	else if (spotifyPlayer) spotifyPlayer.getCurrentState().then(renderPlayerState);
 }
 
@@ -1515,6 +1619,13 @@ function loadSharedlist(sharedlistId) {
 		let loading = false;
 		tracklistHasNext = true;
 		currentRole = ''; // until sharedlist_info says otherwise
+		// play through the user's default service: apple music in the page, or spotify
+		if (playbackService() === 'apple') {
+			playbackMode = 'apple';
+			prepareAppleMusic().catch(() => {}); // early, so a sign-in popup can open straight from a click
+		} else if (playbackMode === 'apple') {
+			playbackMode = webPlaybackSupported ? 'browser' : 'remote';
+		}
 		bindControls();
 		bindSidebar(sharedlistId);
 		loadSharedlistInfo(sharedlistId);
@@ -1526,21 +1637,21 @@ function loadSharedlist(sharedlistId) {
 			if (!tr) return;
 			if (tr.classList.contains('unavailable')) {
 				document.getElementById('selected').textContent =
-					`${tr.querySelector('.track_title').textContent} isn't on spotify, so it can't play here`;
+					`${tr.querySelector('.track_title').textContent} isn't on ${SERVICE_NAMES[playbackService()]}, so it can't play here`;
 				return;
 			}
 
 			tbody.querySelectorAll('.row-selected').forEach(r => r.classList.remove('row-selected'));
 			tr.classList.add('row-selected');
 
-			const spotifyId = tr.querySelector('.spotify_id').textContent;
+			const trackId = rowId(tr, playbackService());
 			const trackTitle = tr.querySelector('.track_title').textContent;
 			const trackArtist = tr.querySelector('.track_artist').textContent;
 			const trackAlbum = tr.querySelector('.track_album').textContent;
 			const cachedArt = tr.dataset.image;
 			const artEl = document.getElementById('art');
 			if (artEl && cachedArt) { artEl.src = cachedArt; artEl.hidden = false; }
-			renderMediaPlayer(spotifyId, trackTitle, trackArtist, trackAlbum); 
+			renderMediaPlayer(trackId, trackTitle, trackArtist, trackAlbum);
 		});
 		const tcontainer = document.querySelector('.tracklist-scroller');
 		const nearBottom = () => tcontainer.scrollHeight - tcontainer.scrollTop - tcontainer.clientHeight <= 200;
@@ -1580,14 +1691,19 @@ function loadSharedlist(sharedlistId) {
 					const tr = document.createElement('tr');
 					tr.className = 'tracklist_item';
 					if (track.image_url) tr.dataset.image = track.image_url;
-					// imported from another service with no spotify version: shown, but greyed out
-					if (!track.spotify_id) { tr.classList.add('unavailable'); tr.title = 'not on spotify'; }
+					// no version on the service you play with: shown, but greyed out
+					const service = playbackService();
+					if (!(service === 'apple' ? track.apple_id : track.spotify_id)) {
+						tr.classList.add('unavailable');
+						tr.title = `not on ${SERVICE_NAMES[service]}`;
+					}
 					tr.innerHTML = `<th scope="row">${rowIndex++}</th>` +
 						`<td class="song_select" style="max-width: 20px;"><input type="checkbox"></td>` +
 						`<td class="track_title">${escapeHtml(track.name)}</td>` +
 						`<td class="track_artist">${escapeHtml(track.artists)}</td>` +
 						`<td class="track_album">${escapeHtml(track.album)}</td>` +
-						`<td class="spotify_id" style="display: none;">${escapeHtml(track.spotify_id)}</td>`;
+						`<td class="spotify_id" style="display: none;">${escapeHtml(track.spotify_id)}</td>` +
+						`<td class="apple_id" style="display: none;">${escapeHtml(track.apple_id || '')}</td>`;
 					tbody.appendChild(tr);
 				});
 				loading = false;
@@ -1625,6 +1741,14 @@ async function renderMediaPlayer(originId, trackTitle, trackArtist, trackAlbum, 
 	const title = document.getElementById("selected");
 	title.textContent = `${trackTitle} - ${trackArtist}`;
 
+	if (playbackMode === 'apple') {
+		document.getElementById('meta_title').textContent = trackTitle;
+		document.getElementById('meta_artist').textContent = trackArtist;
+		document.getElementById('meta_album').textContent = trackAlbum;
+		const row = document.querySelector('.tracklist tbody .row-selected');
+		await applePlay(queue || (row ? queueFromRow(row, 'apple') : [originId]));
+		return;
+	}
 	if (playbackMode === 'remote') {
 		document.getElementById('meta_title').textContent = trackTitle;
 		document.getElementById('meta_artist').textContent = trackArtist;

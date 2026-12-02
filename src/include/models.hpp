@@ -213,6 +213,10 @@ struct TrackModel {
 		track.duration_ms = sqlite3_column_int64(stmt, 4);
 		track.image_url = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 5));
 		track.explicit_ = sqlite3_column_int(stmt, 6) != 0;
+		// optional 8th column: the apple music id (queries that don't need it leave it off)
+		if (sqlite3_column_count(stmt) > 7 && sqlite3_column_text(stmt, 7)) {
+			track.apple_id = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 7));
+		}
 		return track;
 	}
 };

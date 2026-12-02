@@ -553,6 +553,7 @@ void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 			item["artists"] = t.artists;
 			item["album"] = t.album;
 			item["spotify_id"] = t.spotify_id;
+			item["apple_id"] = t.apple_id;
 			item["duration_ms"] = t.duration_ms;
 			item["image_url"] = t.image_url;
 			item["explicit"] = t.explicit_;

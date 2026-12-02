@@ -242,7 +242,7 @@ vector<TrackModel> Sharedlist::getSharedlistTracks(int sharedlist_id, int offset
 	const string sql =
 		// tracks from another service may have no spotify id (or any of these): never read a null
 		"select coalesce(t.name, ''), coalesce(t.artists, ''), coalesce(t.album, ''), coalesce(t.spotify_id, ''),"
-		" coalesce(t.duration_ms, 0), coalesce(t.image_url, ''), coalesce(t.explicit, 0)"
+		" coalesce(t.duration_ms, 0), coalesce(t.image_url, ''), coalesce(t.explicit, 0), coalesce(t.apple_id, '')"
 		" from tracks t"
 		" join sharedlist_tracks st on st.track_key = t.track_key"
 		" where st.sharedlist_id = ? order by st.position, st.id"
