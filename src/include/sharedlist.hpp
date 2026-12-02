@@ -1,26 +1,27 @@
 #pragma once
 #include "dal.hpp"
-#include "http_client.hpp"
 #include "models.hpp"
+#include "music_service.hpp"
 #include "actions.hpp"
 #include <optional>
 #include <unordered_set>
 
 using namespace std;
 
+// lists, members, actions and suggestions. knows nothing about any music service: tracks and
+// playlists arrive as CatalogTrack / CatalogPlaylist from whichever MusicService fetched them.
 class Sharedlist {
 public:
 	const Database* db;
-	const HttpClient* http;
-    
-    Sharedlist();
-	Sharedlist(const Database* _db, const HttpClient* _http);
+
+	Sharedlist();
+	explicit Sharedlist(const Database* _db);
 	~Sharedlist();
 
-	vector<SharedlistTrackModel> fetchSpotifyTracks(const string& user_token, const string& origin_id) const;
-	int addSharedlistTracks(const vector<SharedlistTrackModel>& tracks) const;
+	// caches tracks (keyed by recording) with their service's id in that service's column
+	int addSharedlistTracks(const vector<CatalogTrack>& tracks) const;
 	// diffs the origin's tracks against the list and applies the result as one batch
-	int syncSharedlistTracks(const vector<SharedlistTrackModel>& tracks, int sharedlist_id, int actor_id) const;
+	int syncSharedlistTracks(const vector<CatalogTrack>& tracks, int sharedlist_id, int actor_id) const;
 	int createSharedlist(int user_id, const string& origin_type, const string& origin_id) const;
 
 	// membership: "owner" | "editor" | "viewer", or "" if user isn't a member
@@ -67,8 +68,6 @@ public:
 	static vector<Action> suggestionActions(const string& actions_json);
 
 	// catalog
-	vector<SharedlistTrackModel> searchSpotify(const string& user_token, const string& query, int limit) const;
-	static vector<SharedlistTrackModel> parseSpotifySearch(const string& body);
 	optional<TrackModel> getTrack(const string& track_key) const;
 	unordered_set<string> trackIdsInList(int sharedlist_id) const;
 	// the user's country from their spotify profile, "" if unknown (picks the apple storefront)
@@ -85,8 +84,7 @@ private:
 	ApplyResult applyAs(int sharedlist_id, int actor_id, string role, vector<Action> actions,
 		const string& source = "user") const;
 public:
-	bool fetchSpotifyPlaylistMeta(const string& user_token, const string& origin_id, SharedlistMetaModel& meta) const;
-	int saveSharedlistMeta(int sharedlist_id, const SharedlistMetaModel& meta) const;
+	int saveSharedlistMeta(int sharedlist_id, const CatalogPlaylist& meta) const;
 	bool getSharedlistInfo(int sharedlist_id, SharedlistInfoModel& info) const;
 	vector<TrackModel> getSharedlistTracks(int sharedlist_id, int offset, int limit) const;
 };

@@ -3,6 +3,7 @@
 #include "crypto.hpp"
 #include "models.hpp"
 #include "http_client.hpp"
+#include "music_service.hpp"
 #include <optional>
 #include <vector>
 
@@ -22,14 +23,16 @@ public:
 	int loginUser(const string& username, const string& password) const;
 	int recordState(int user_id, const string& state) const;
 	// --- linked music services (service_links). every token write goes through Crypto::sealToken.
-	// spotify: oauth tokens from /sso_callback; also marks the oauth state used
-	int saveSpotifyTokens(int user_id, const string& access_token, const string& refresh_token, int expires_in) const;
-	int saveSpotifyProfile(int user_id, const crow::json::rvalue& profile) const;
-	// a usable spotify access token, refreshed when it's about to expire. "" if not linked.
-	string getValidAccessToken(int user_id, const HttpClient& http) const;
-	// apple music: the music user token MusicKit returned, and the storefront apple reported
-	int linkApple(int user_id, const string& music_user_token, const string& storefront) const;
-	string appleUserToken(int user_id) const; // "" if not linked
+	// store (or replace) a service's tokens. expires_in 0 = doesn't expire; an empty refresh token
+	// or region keeps the stored one. the first link becomes the default service.
+	int saveLink(int user_id, const string& service, const string& access_token, const string& refresh_token,
+		int expires_in, const string& region = "") const;
+	int saveProfile(int user_id, const string& service, const AccountProfile& profile) const;
+	// marks a user's pending spotify oauth states used, once a sign-in completes
+	int consumeOauthStates(int user_id) const;
+	// usable credentials for one service: decrypted, refreshed through the service when they're
+	// about to expire. empty token if not linked (or the stored token can't be used).
+	UserAuth auth(int user_id, MusicService& service) const;
 	optional<ServiceLinkModel> link(int user_id, const string& service) const;
 	vector<ServiceLinkModel> links(int user_id) const;
 	int unlink(int user_id, const string& service) const;

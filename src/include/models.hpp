@@ -170,24 +170,6 @@ struct SharedlistInfoModel {
 	}
 };
 
-struct SharedlistMetaModel {
-	string name;
-	string description;
-	string image_url;
-	string owner;
-	string snapshot_id;
-
-	static SharedlistMetaModel fromJson(const crow::json::rvalue& body) {
-		SharedlistMetaModel meta;
-		meta.name = jsonString(body, "name");
-		meta.description = jsonString(body, "description");
-		meta.image_url = firstImageUrl(body);
-		meta.snapshot_id = jsonString(body, "snapshot_id");
-		if (body.has("owner")) meta.owner = jsonString(body["owner"], "display_name");
-		return meta;
-	}
-};
-
 // what cross-service matching needs about a stored track
 struct TrackFactsModel {
 	string isrc;
@@ -253,41 +235,6 @@ struct SharedlistSummaryModel {
 		s.track_count = sqlite3_column_int(stmt, 5);
 		return s;
 	}
-};
-
-struct SharedlistTrackModel {
-    string id;
-    string name;
-    vector<string> artists;
-    string album;
-    string albumId;
-    long long duration_ms = 0;
-    string image_url;
-    bool explicit_ = false;
-    string release_date;
-    string isrc; // international recording code: the cross-service match key
-
-    // this spotify track's key in our tracks table
-    string key() const { return trackKey(isrc, "spotify", id); }
-
-    static SharedlistTrackModel fromJson(const crow::json::rvalue& item) {
-            SharedlistTrackModel track;
-            track.id = item["id"].s();
-            track.name = item["name"].s();
-            track.album = item["album"]["name"].s();
-            track.albumId = item["album"]["id"].s();
-            track.image_url = firstImageUrl(item["album"]);
-            track.release_date = jsonString(item["album"], "release_date");
-            if (item.has("duration_ms")) track.duration_ms = item["duration_ms"].i();
-            if (item.has("explicit")) track.explicit_ = item["explicit"].b();
-            if (item.has("external_ids")) track.isrc = jsonString(item["external_ids"], "isrc");
-
-            for (auto& artist : item["artists"]) {
-                    track.artists.push_back(artist["name"].s());
-            }
-
-            return track;
-    }
 };
 
 struct StringModel {

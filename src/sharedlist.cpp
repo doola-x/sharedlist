@@ -5,10 +5,7 @@
 
 using namespace std;
 
-// SPOTIFY_API_BASE overrides the endpoint (tests point it at a fake upstream)
-static const string SPOTIFY_BASE_URL = getenv("SPOTIFY_API_BASE") ? getenv("SPOTIFY_API_BASE") : "https://api.spotify.com/v1/";
-
-Sharedlist::Sharedlist(const Database* _db, const HttpClient* _http) : db(_db), http(_http) {}
+Sharedlist::Sharedlist(const Database* _db) : db(_db) {}
 
 Sharedlist::Sharedlist() {}
 
@@ -71,80 +68,37 @@ int Sharedlist::createSharedlist(int user_id, const string& origin_type, const s
 	return id;
 }
 
-vector<SharedlistTrackModel> Sharedlist::fetchSpotifyTracks(
-	const string& user_token,
-	const string& origin_id
-) const {
-	const string url = SPOTIFY_BASE_URL + "playlists/" + origin_id +
-		"/items?fields=next,total,items(item(album(id,name,release_date,images),artists(id,name),id,name,duration_ms,explicit,external_ids))";
-	string response = http->request(url, "GET", "", "", "", user_token);
-
-	auto tracks = crow::json::load(response);
-	crow::json::rvalue next = tracks["next"];
-	crow::json::rvalue total = tracks["total"];
-
-	vector<SharedlistTrackModel> tracks_vec;
-	tracks_vec.reserve(total.i());
-	bool done = false;
-
-	while (!done) {
-		for (auto& item : tracks["items"]) {
-			if (auto val = item["item"]["id"]; val.t() == crow::json::type::Null || val.s() == "") {
-				cout << "track id is null, skipping" << endl;
-				continue;
-			}
-			tracks_vec.emplace_back(SharedlistTrackModel::fromJson(item["item"]));
-		}
-		if (auto val = tracks["next"]; val.t() == crow::json::type::Null) {
-			done = true;
-			continue;
-		} else {
-			next = tracks["next"];
-		}
-		response = http->request(next.s(), "GET", "", "", "", user_token);
-		tracks = crow::json::load(response);
-	}
-
-	return tracks_vec;
-}
-
-bool Sharedlist::fetchSpotifyPlaylistMeta(const string& user_token, const string& origin_id, SharedlistMetaModel& meta) const {
-	const string url = SPOTIFY_BASE_URL + "playlists/" + origin_id +
-		"?fields=name,description,snapshot_id,images(url),owner(display_name)";
-	auto body = crow::json::load(http->request(url, "GET", "", "", "", user_token));
-	if (!body || !body.has("name")) return false;
-	meta = SharedlistMetaModel::fromJson(body);
-	return true;
-}
-
-int Sharedlist::saveSharedlistMeta(int sharedlist_id, const SharedlistMetaModel& meta) const {
+int Sharedlist::saveSharedlistMeta(int sharedlist_id, const CatalogPlaylist& meta) const {
 	const string sql = "update sharedlists set name = ?, description = ?, image_url = ?,"
 		" origin_owner = ?, snapshot_id = ? where id = ?";
-	DbParams params = {meta.name, meta.description, meta.image_url, meta.owner, meta.snapshot_id, sharedlist_id};
+	DbParams params = {meta.name, meta.description, meta.image_url, meta.owner, meta.snapshot, sharedlist_id};
 	return db->prepareStatement(sql, params);
 }
 
-int Sharedlist::addSharedlistTracks(const vector<SharedlistTrackModel>& tracks_vec) const {
-	// upsert so tracks cached before the metadata columns existed get backfilled
-	// keyed by recording (ISRC). two spotify releases of one recording share a row; the first
-	// spotify id seen stays as the playable one.
-	const string sql = "insert into tracks (track_key, spotify_id, name, artists, album, album_id, duration_ms, image_url, explicit, release_date, isrc)"
-		" values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-		" on conflict(track_key) do update set spotify_id = coalesce(nullif(tracks.spotify_id, ''), excluded.spotify_id),"
-		" name = excluded.name, artists = excluded.artists, album = excluded.album,"
-		" album_id = excluded.album_id, duration_ms = excluded.duration_ms, image_url = excluded.image_url,"
-		" explicit = excluded.explicit, release_date = excluded.release_date,"
-		" isrc = coalesce(nullif(excluded.isrc, ''), tracks.isrc)";
+// the column holding each service's own id for a track
+static const char* serviceIdColumn(const string& service) {
+	if (service == "spotify") return "spotify_id";
+	if (service == "apple") return "apple_id";
+	return nullptr;
+}
 
+int Sharedlist::addSharedlistTracks(const vector<CatalogTrack>& tracks_vec) const {
+	// keyed by recording (ISRC): releases of one recording share a row. the first id seen for a
+	// service stays as its playable one; metadata follows the latest fetch.
 	int failed = 0;
 	db->execute("BEGIN");
 	for (auto& track : tracks_vec) {
-		string artists_str;
-		for (size_t i = 0; i < track.artists.size(); i++) {
-			if (i > 0) artists_str += ", ";
-			artists_str += track.artists[i];
-		}
-		DbParams params = {track.key(), track.id, track.name, artists_str, track.album, track.albumId,
+		const char* id_col = serviceIdColumn(track.service);
+		if (!id_col) { failed++; continue; }
+		const string col = id_col;
+		const string sql = "insert into tracks (track_key, " + col + ", name, artists, album, album_id, duration_ms, image_url, explicit, release_date, isrc)"
+			" values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+			" on conflict(track_key) do update set " + col + " = coalesce(nullif(tracks." + col + ", ''), excluded." + col + "),"
+			" name = excluded.name, artists = excluded.artists, album = excluded.album,"
+			" album_id = excluded.album_id, duration_ms = excluded.duration_ms, image_url = excluded.image_url,"
+			" explicit = excluded.explicit, release_date = excluded.release_date,"
+			" isrc = coalesce(nullif(excluded.isrc, ''), tracks.isrc)";
+		DbParams params = {track.key(), track.id, track.name, track.artistNames(), track.album, track.album_id,
 			static_cast<int64_t>(track.duration_ms), track.image_url, static_cast<int>(track.explicit_), track.release_date,
 			track.isrc};
 		if (db->prepareStatement(sql, params) == 1) failed++;
@@ -305,7 +259,7 @@ static vector<string> loadOrder(const Database* db, int sharedlist_id) {
 	return order;
 }
 
-int Sharedlist::syncSharedlistTracks(const vector<SharedlistTrackModel>& tracks_vec, int sharedlist_id, int actor_id) const {
+int Sharedlist::syncSharedlistTracks(const vector<CatalogTrack>& tracks_vec, int sharedlist_id, int actor_id) const {
 	vector<string> current = loadOrder(db, sharedlist_id);
 	unordered_set<string> have(current.begin(), current.end());
 
@@ -638,24 +592,6 @@ Sharedlist::DecideResult Sharedlist::decideSuggestion(int list_id, long long sug
 }
 
 // --- catalog ---
-
-vector<SharedlistTrackModel> Sharedlist::parseSpotifySearch(const string& body) {
-	vector<SharedlistTrackModel> out;
-	auto res = crow::json::load(body);
-	if (!res || !res.has("tracks") || !res["tracks"].has("items")) return out;
-	for (auto& item : res["tracks"]["items"]) {
-		if (item.t() != crow::json::type::Object || jsonString(item, "id").empty()) continue;
-		out.push_back(SharedlistTrackModel::fromJson(item));
-	}
-	return out;
-}
-
-vector<SharedlistTrackModel> Sharedlist::searchSpotify(const string& user_token, const string& query, int limit) const {
-	char* q = curl_easy_escape(nullptr, query.c_str(), static_cast<int>(query.size()));
-	string url = SPOTIFY_BASE_URL + "search?type=track&limit=" + to_string(limit) + "&q=" + (q ? q : "");
-	curl_free(q);
-	return parseSpotifySearch(http->request(url, "GET", "", "", "", user_token));
-}
 
 optional<TrackModel> Sharedlist::getTrack(const string& track_key) const {
 	auto rows = db->query<TrackModel>(

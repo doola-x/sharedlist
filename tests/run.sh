@@ -18,17 +18,22 @@ fi
 if [[ -f src/include/sqlite3.o ]]; then sqlite=(src/include/sqlite3.o); else sqlite=(-lsqlite3); fi
 
 echo "== test_actions"
+services=(src/music_service.cpp src/spotify_service.cpp src/apple_music.cpp)
 g++ "${flags[@]}" -o "$out/test_actions" tests/test_actions.cpp src/sharedlist.cpp src/actions.cpp \
-	src/dal.cpp src/http_client.cpp "${sqlite[@]}" "${libs[@]}"
+	src/dal.cpp src/http_client.cpp "${services[@]}" "${sqlite[@]}" "${libs[@]}"
 "$out/test_actions" database/schema.sql | grep -v '^created sharedlist'
 
 echo "== test_accounts"
 g++ "${flags[@]}" -o "$out/test_accounts" tests/test_accounts.cpp src/user.cpp src/crypto.cpp \
-	src/dal.cpp src/http_client.cpp "${sqlite[@]}" "${libs[@]}"
+	src/dal.cpp src/http_client.cpp "${services[@]}" "${sqlite[@]}" "${libs[@]}"
 "$out/test_accounts" database/schema.sql
 
+echo "== test_services"
+g++ "${flags[@]}" -o "$out/test_services" tests/test_services.cpp src/http_client.cpp "${services[@]}" "${libs[@]}"
+"$out/test_services"
+
 echo "== test_apple"
-g++ "${flags[@]}" -o "$out/test_apple" tests/test_apple.cpp src/apple_music.cpp src/http_client.cpp "${libs[@]}"
+g++ "${flags[@]}" -o "$out/test_apple" tests/test_apple.cpp src/http_client.cpp "${services[@]}" "${libs[@]}"
 set +e
 output=$("$out/test_apple" 2>&1)
 status=$?

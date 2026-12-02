@@ -1,18 +1,14 @@
-#include <algorithm>
 #include <cctype>
 #include <ctime>
 #include <fstream>
 #include <iostream>
-#include <set>
 #include <sstream>
-#include <unordered_map>
 #include <curl/curl.h>
 #include <openssl/bio.h>
 #include <openssl/bn.h>
 #include <openssl/ecdsa.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
-#include "crow.h"
 #include "include/apple_music.hpp"
 
 using namespace std;
@@ -33,7 +29,7 @@ static string envString(const char* name) {
 	return v ? string(v) : string();
 }
 
-optional<AppleMusic::Config> AppleMusic::configFromEnv() {
+optional<AppleMusicService::Config> AppleMusicService::configFromEnv() {
 	Config c;
 	c.team_id = envString("APPLE_MUSIC_TEAM_ID");
 	c.key_id = envString("APPLE_MUSIC_KEY_ID");
@@ -59,7 +55,7 @@ optional<AppleMusic::Config> AppleMusic::configFromEnv() {
 	return c;
 }
 
-AppleMusic::AppleMusic(optional<Config> c) : config(std::move(c)) {
+AppleMusicService::AppleMusicService(optional<Config> c, HttpFn h) : config(std::move(c)), http(std::move(h)) {
 	stringstream list(envString("SHAREDLIST_ORIGIN"));
 	for (string o; getline(list, o, ',');) {
 		o.erase(0, o.find_first_not_of(" "));
@@ -67,10 +63,10 @@ AppleMusic::AppleMusic(optional<Config> c) : config(std::move(c)) {
 		if (!o.empty()) origins.push_back(o);
 	}
 	if (config) cout << "apple music: catalog matching enabled (key " << config->key_id << ")" << endl;
-	else cout << "apple music: not configured, search results won't include apple matches" << endl;
+	else cout << "apple music: not configured, tracks won't get apple matches" << endl;
 }
 
-string AppleMusic::developerToken() {
+string AppleMusicService::developerToken() {
 	if (!config) return "";
 	lock_guard<mutex> lock(token_mutex);
 	int64_t now = static_cast<int64_t>(time(nullptr));
@@ -109,7 +105,7 @@ static string base64url(const string& s) {
 	return base64url(reinterpret_cast<const unsigned char*>(s.data()), s.size());
 }
 
-AppleMusic::BrowserToken AppleMusic::browserToken() {
+AppleMusicService::BrowserToken AppleMusicService::browserToken() {
 	if (!config) return {};
 	lock_guard<mutex> lock(token_mutex);
 	int64_t now = static_cast<int64_t>(time(nullptr));
@@ -122,11 +118,11 @@ AppleMusic::BrowserToken AppleMusic::browserToken() {
 	return browser_token;
 }
 
-string AppleMusic::storefrontUrl() {
+string AppleMusicService::storefrontUrl() {
 	return APPLE_ROOT + "me/storefront";
 }
 
-string AppleMusic::signDeveloperToken(const string& team_id, const string& key_id, const string& pem,
+string AppleMusicService::signDeveloperToken(const string& team_id, const string& key_id, const string& pem,
 		int64_t issued_at, int64_t expires_at, const vector<string>& origins) {
 	crow::json::wvalue header;
 	header["alg"] = "ES256";
@@ -184,59 +180,18 @@ static string cleanStorefront(const string& sf) {
 	return out.size() == 2 ? out : "us";
 }
 
-string AppleMusic::isrcLookupUrl(const string& storefront, const vector<string>& isrcs) {
+string AppleMusicService::isrcLookupUrl(const string& storefront, const vector<string>& isrcs) {
 	string list;
 	for (auto& i : isrcs) list += (list.empty() ? "" : ",") + i;
 	return APPLE_API + cleanStorefront(storefront) + "/songs?filter%5Bisrc%5D=" + list;
 }
 
-string AppleMusic::searchUrl(const string& storefront, const string& term, int limit) {
+string AppleMusicService::searchUrl(const string& storefront, const string& term, int limit) {
 	char* q = curl_easy_escape(nullptr, term.c_str(), static_cast<int>(term.size()));
 	string url = APPLE_API + cleanStorefront(storefront) + "/search?types=songs&limit=" + to_string(limit)
 		+ "&term=" + (q ? q : "");
 	curl_free(q);
 	return url;
-}
-
-static string str(const crow::json::rvalue& o, const char* k) {
-	return (o.t() == crow::json::type::Object && o.has(k) && o[k].t() == crow::json::type::String) ? string(o[k].s()) : "";
-}
-
-static AppleSong songFromJson(const crow::json::rvalue& item) {
-	AppleSong s;
-	s.id = str(item, "id");
-	if (!item.has("attributes")) return s;
-	const auto& a = item["attributes"];
-	s.name = str(a, "name");
-	s.artists = str(a, "artistName");
-	s.album = str(a, "albumName");
-	s.url = str(a, "url");
-	s.isrc = str(a, "isrc");
-	for (auto& c : s.isrc) c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
-	if (a.has("durationInMillis") && a["durationInMillis"].t() == crow::json::type::Number) {
-		s.duration_ms = a["durationInMillis"].i();
-	}
-	s.explicit_ = str(a, "contentRating") == "explicit";
-	if (a.has("artwork")) {
-		string tmpl = str(a["artwork"], "url"); // ".../{w}x{h}bb.jpg"
-		for (auto [from, to] : {pair<string, string>{"{w}", "300"}, {"{h}", "300"}}) {
-			size_t pos = tmpl.find(from);
-			if (pos != string::npos) tmpl.replace(pos, from.size(), to);
-		}
-		s.image_url = tmpl;
-	}
-	return s;
-}
-
-static vector<AppleSong> songsFromData(const crow::json::rvalue& data) {
-	vector<AppleSong> out;
-	if (data.t() != crow::json::type::List) return out;
-	for (auto& item : data) {
-		if (item.t() != crow::json::type::Object) continue;
-		AppleSong s = songFromJson(item);
-		if (!s.id.empty()) out.push_back(std::move(s));
-	}
-	return out;
 }
 
 static void logApiError(const crow::json::rvalue& body) {
@@ -245,14 +200,52 @@ static void logApiError(const crow::json::rvalue& body) {
 	}
 }
 
-vector<AppleSong> AppleMusic::parseSongs(const string& raw) {
+static CatalogTrack songFromJson(const crow::json::rvalue& item) {
+	CatalogTrack t;
+	t.service = "apple";
+	t.id = jsonStr(item, "id");
+	if (!item.has("attributes")) return t;
+	const auto& a = item["attributes"];
+	t.name = jsonStr(a, "name");
+	string artist = jsonStr(a, "artistName"); // apple gives one combined string ("A & B")
+	if (!artist.empty()) t.artists.push_back(artist);
+	t.album = jsonStr(a, "albumName");
+	t.url = jsonStr(a, "url");
+	t.release_date = jsonStr(a, "releaseDate");
+	t.isrc = jsonStr(a, "isrc");
+	for (auto& c : t.isrc) c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
+	t.duration_ms = jsonInt(a, "durationInMillis");
+	t.explicit_ = jsonStr(a, "contentRating") == "explicit";
+	if (a.has("artwork")) {
+		string tmpl = jsonStr(a["artwork"], "url"); // ".../{w}x{h}bb.jpg"
+		for (auto [from, to] : {pair<string, string>{"{w}", "300"}, {"{h}", "300"}}) {
+			size_t pos = tmpl.find(from);
+			if (pos != string::npos) tmpl.replace(pos, from.size(), to);
+		}
+		t.image_url = tmpl;
+	}
+	return t;
+}
+
+static vector<CatalogTrack> songsFromData(const crow::json::rvalue& data) {
+	vector<CatalogTrack> out;
+	if (data.t() != crow::json::type::List) return out;
+	for (auto& item : data) {
+		if (item.t() != crow::json::type::Object) continue;
+		CatalogTrack t = songFromJson(item);
+		if (!t.id.empty()) out.push_back(std::move(t));
+	}
+	return out;
+}
+
+vector<CatalogTrack> AppleMusicService::parseSongs(const string& raw) {
 	auto body = crow::json::load(raw);
 	if (!body || body.t() != crow::json::type::Object) return {};
 	logApiError(body);
-	return body.has("data") ? songsFromData(body["data"]) : vector<AppleSong>{};
+	return body.has("data") ? songsFromData(body["data"]) : vector<CatalogTrack>{};
 }
 
-vector<AppleSong> AppleMusic::parseSearch(const string& raw) {
+vector<CatalogTrack> AppleMusicService::parseSearch(const string& raw) {
 	auto body = crow::json::load(raw);
 	if (!body || body.t() != crow::json::type::Object) return {};
 	logApiError(body);
@@ -260,168 +253,48 @@ vector<AppleSong> AppleMusic::parseSearch(const string& raw) {
 	return songsFromData(body["results"]["songs"]["data"]);
 }
 
-optional<string> AppleMusic::parseStorefront(const string& raw) {
+optional<string> AppleMusicService::parseStorefront(const string& raw) {
 	auto body = crow::json::load(raw);
 	if (!body || body.t() != crow::json::type::Object) return nullopt;
 	logApiError(body);
 	if (!body.has("data") || body["data"].t() != crow::json::type::List || body["data"].size() == 0) return nullopt;
-	string id = str(body["data"][0], "id");
+	string id = jsonStr(body["data"][0], "id");
 	if (id.empty()) return nullopt;
 	return id;
 }
 
-// --- fuzzy matching ---
+// --- the MusicService interface ---
 
-static string lower(const string& s) {
-	string out;
-	for (char c : s) out += static_cast<char>(tolower(static_cast<unsigned char>(c)));
-	return out;
+string AppleMusicService::get(const string& url, const vector<string>& headers) {
+	HttpRequest r;
+	r.url = url;
+	r.bearer = developerToken();
+	r.headers = headers;
+	if (r.bearer.empty()) return "";
+	return http(r);
 }
 
-static string keepWords(const string& s) {
-	string out;
-	bool space = true;
-	for (char c : s) {
-		if (isalnum(static_cast<unsigned char>(c)) || (static_cast<unsigned char>(c) & 0x80)) { out += c; space = false; }
-		else if (!space) { out += ' '; space = true; }
-	}
-	while (!out.empty() && out.back() == ' ') out.pop_back();
-	return out;
+vector<CatalogTrack> AppleMusicService::search(const string& query, int limit, const string& region) {
+	if (!configured() || query.empty()) return {};
+	return parseSearch(get(searchUrl(region.empty() ? defaultRegion() : region, query, limit)));
 }
 
-// "Song (feat. X) - Remastered 2011" -> "song": services decorate titles differently
-static string normalizeTitle(const string& title) {
-	string t = lower(title);
-	string out;
-	int depth = 0;
-	for (char c : t) {
-		if (c == '(' || c == '[') depth++;
-		else if ((c == ')' || c == ']') && depth > 0) depth--;
-		else if (depth == 0) out += c;
-	}
-	size_t dash = out.find(" - ");
-	if (dash != string::npos) out = out.substr(0, dash);
-	for (const char* feat : {" feat. ", " feat ", " ft. "}) {
-		size_t pos = out.find(feat);
-		if (pos != string::npos) out = out.substr(0, pos);
-	}
-	return keepWords(out);
-}
-
-static set<string> words(const string& s) {
-	set<string> out;
-	stringstream ss(keepWords(lower(s)));
-	for (string w; ss >> w;) if (w != "and") out.insert(w);
-	return out;
-}
-
-static double editRatio(const string& a, const string& b) {
-	if (a.empty() && b.empty()) return 1.0;
-	vector<size_t> prev(b.size() + 1), cur(b.size() + 1);
-	for (size_t j = 0; j <= b.size(); j++) prev[j] = j;
-	for (size_t i = 1; i <= a.size(); i++) {
-		cur[0] = i;
-		for (size_t j = 1; j <= b.size(); j++) {
-			cur[j] = min({prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1)});
-		}
-		swap(prev, cur);
-	}
-	return 1.0 - static_cast<double>(prev[b.size()]) / static_cast<double>(max(a.size(), b.size()));
-}
-
-double AppleMusic::similarity(const MatchQuery& q, const AppleSong& s) {
-	double title = editRatio(normalizeTitle(q.name), normalizeTitle(s.name));
-
-	// the primary artist's words should all appear in apple's artist string ("A & B")
-	string primary = q.artists.substr(0, q.artists.find(','));
-	set<string> want = words(primary), have = words(s.artists);
-	double artist = 0.5;
-	if (!want.empty()) {
-		size_t hit = 0;
-		for (auto& w : want) hit += have.count(w);
-		artist = static_cast<double>(hit) / static_cast<double>(want.size());
-	}
-
-	double duration = 0.5;
-	if (q.duration_ms > 0 && s.duration_ms > 0) {
-		double diff = abs(static_cast<double>(q.duration_ms - s.duration_ms)) / 1000.0;
-		duration = diff <= 2.0 ? 1.0 : diff >= 15.0 ? 0.0 : 1.0 - (diff - 2.0) / 13.0;
-	}
-	return 0.55 * title + 0.30 * artist + 0.15 * duration;
-}
-
-vector<optional<TrackMatch>> AppleMusic::match(const vector<MatchQuery>& queries, const string& storefront,
-		const HttpGet& get, int fuzzy_budget) {
-	vector<optional<TrackMatch>> out(queries.size());
-
-	// 1. same recording: look every ISRC up, batched
-	vector<string> isrcs;
-	set<string> seen;
-	for (auto& q : queries) {
-		string i = q.isrc;
-		for (auto& c : i) c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
-		if (!i.empty() && seen.insert(i).second) isrcs.push_back(i);
-	}
-	unordered_map<string, vector<AppleSong>> by_isrc;
+vector<CatalogTrack> AppleMusicService::lookupIsrcs(const vector<string>& isrcs, const string& region) {
+	vector<CatalogTrack> out;
+	if (!configured()) return out;
+	string sf = region.empty() ? defaultRegion() : region;
 	for (size_t start = 0; start < isrcs.size(); start += ISRC_BATCH) {
 		vector<string> chunk(isrcs.begin() + start, isrcs.begin() + min(isrcs.size(), start + ISRC_BATCH));
-		for (auto& s : parseSongs(get(isrcLookupUrl(storefront, chunk)))) by_isrc[s.isrc].push_back(std::move(s));
-	}
-	for (size_t i = 0; i < queries.size(); i++) {
-		string key = queries[i].isrc;
-		for (auto& c : key) c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
-		auto it = by_isrc.find(key);
-		if (key.empty() || it == by_isrc.end() || it->second.empty()) continue;
-		// one recording can sit on several releases; prefer the one that looks most like ours
-		const AppleSong* best = &it->second[0];
-		for (auto& s : it->second) if (similarity(queries[i], s) > similarity(queries[i], *best)) best = &s;
-		out[i] = TrackMatch{*best, "isrc", 1.0};
-	}
-
-	// 2. closest by title / artist / duration for whatever the ISRC lookup missed
-	for (size_t i = 0; i < queries.size() && fuzzy_budget > 0; i++) {
-		if (out[i] || queries[i].name.empty()) continue;
-		fuzzy_budget--;
-		string primary = queries[i].artists.substr(0, queries[i].artists.find(','));
-		auto candidates = parseSearch(get(searchUrl(storefront, queries[i].name + " " + primary, 5)));
-		const AppleSong* best = nullptr;
-		double best_score = 0.0;
-		for (auto& s : candidates) {
-			double score = similarity(queries[i], s);
-			if (score > best_score) { best_score = score; best = &s; }
-		}
-		if (best && best_score >= FUZZY_THRESHOLD) out[i] = TrackMatch{*best, "fuzzy", best_score};
+		for (auto& t : parseSongs(get(isrcLookupUrl(sf, chunk)))) out.push_back(std::move(t));
 	}
 	return out;
 }
 
-vector<TrackMatch> AppleMusic::candidates(const MatchQuery& q, const string& storefront, const HttpGet& get, size_t limit) {
-	vector<TrackMatch> out;
-	set<string> seen;
-	auto byScore = [&](vector<AppleSong> songs) {
-		vector<pair<double, AppleSong>> scored;
-		for (auto& s : songs) scored.push_back({similarity(q, s), std::move(s)});
-		stable_sort(scored.begin(), scored.end(), [](auto& a, auto& b) { return a.first > b.first; });
-		return scored;
-	};
+vector<CatalogPlaylist> AppleMusicService::playlists(const UserAuth&) { return {}; }
+optional<CatalogPlaylist> AppleMusicService::playlist(const UserAuth&, const string&) { return nullopt; }
+vector<CatalogTrack> AppleMusicService::playlistTracks(const UserAuth&, const string&) { return {}; }
 
-	string isrc = q.isrc;
-	for (auto& c : isrc) c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
-	if (!isrc.empty()) {
-		for (auto& [score, s] : byScore(parseSongs(get(isrcLookupUrl(storefront, {isrc}))))) {
-			if (out.size() >= limit) break;
-			if (s.isrc == isrc && seen.insert(s.id).second) out.push_back({s, "isrc", 1.0});
-		}
-	}
-	if (out.size() < limit && !q.name.empty()) {
-		string primary = q.artists.substr(0, q.artists.find(','));
-		for (auto& [score, s] : byScore(parseSearch(get(searchUrl(storefront, q.name + " " + primary, 8))))) {
-			if (out.size() >= limit) break;
-			if (score < ALTERNATIVE_THRESHOLD || !seen.insert(s.id).second) continue;
-			// a search hit carrying our ISRC is the same recording, whatever the score says
-			bool same = !isrc.empty() && s.isrc == isrc;
-			out.push_back({s, same ? "isrc" : "fuzzy", same ? 1.0 : score});
-		}
-	}
-	return out;
+optional<string> AppleMusicService::verifyUserToken(const string& music_user_token) {
+	if (!configured()) return nullopt;
+	return parseStorefront(get(storefrontUrl(), {"Music-User-Token: " + music_user_token}));
 }

@@ -6,6 +6,7 @@
 #include <fstream>
 #include <sstream>
 #include "../src/include/sharedlist.hpp"
+#include "../src/include/spotify_service.hpp"
 
 static int failures = 0;
 #define CHECK(cond) do { if (!(cond)) { cerr << "FAIL line " << __LINE__ << ": " #cond << endl; failures++; } } while (0)
@@ -30,8 +31,11 @@ int main(int argc, char** argv) {
 	db.execute("insert into tracks (track_key, spotify_id, name) values ('spotify:t1','t1','one'),('spotify:t2','t2','two'),"
 		"('spotify:t3','t3','three'),('spotify:t4','t4','four')");
 
-	HttpClient http;
-	Sharedlist sl(&db, &http);
+	Sharedlist sl(&db);
+	// a track as a service would hand it over (no ISRC: keyed "spotify:<id>")
+	auto sp = [](const string& id, const string& isrc = "", const string& name = "") {
+		CatalogTrack t; t.service = "spotify"; t.id = id; t.isrc = isrc; t.name = name; return t;
+	};
 	const int ALICE = 1, BOB = 2, CAROL = 3;
 
 	auto order = [&](int id) {
@@ -57,8 +61,7 @@ int main(int argc, char** argv) {
 	CHECK(sl.createSharedlist(ALICE, "spotify", "pl1") == id); // idempotent, no second owner row
 	CHECK(sl.getMembers(id).size() == 1);
 
-	vector<SharedlistTrackModel> origin(4);
-	origin[0].id = "t1"; origin[1].id = "t2"; origin[2].id = "t3"; origin[3].id = "t1"; // dup
+	vector<CatalogTrack> origin = {sp("t1"), sp("t2"), sp("t3"), sp("t1")}; // dup
 	CHECK(sl.syncSharedlistTracks(origin, id, ALICE) == 0);
 	CHECK(order(id) == "t1,t2,t3");
 	CHECK(sl.syncSharedlistTracks(origin, id, ALICE) == 0); // no diff, nothing logged
@@ -170,8 +173,7 @@ int main(int argc, char** argv) {
 	CHECK(sl.getSharedlistInfo(id, info) && info.name == "");
 
 	// sync diff: origin drops t2, adds t4
-	origin.assign(3, SharedlistTrackModel());
-	origin[0].id = "t1"; origin[1].id = "t3"; origin[2].id = "t4";
+	origin = {sp("t1"), sp("t3"), sp("t4")};
 	CHECK(sl.syncSharedlistTracks(origin, id, ALICE) == 0);
 	CHECK(order(id) == "t1,t3,t4");
 
@@ -211,18 +213,24 @@ int main(int argc, char** argv) {
 	CHECK(trackKey("usabc1234567", "spotify", "x") == "isrc:USABC1234567");
 	CHECK(trackKey("", "spotify", "x") == "spotify:x");
 	int id2 = sl.createSharedlist(ALICE, "spotify", "pl2");
-	vector<SharedlistTrackModel> releases(3);
-	releases[0].id = "single"; releases[0].isrc = "USABC1234567"; releases[0].name = "hit";
-	releases[1].id = "album";  releases[1].isrc = "usabc1234567"; releases[1].name = "hit";
-	releases[2].id = "other";  releases[2].isrc = "GBXYZ0000001"; releases[2].name = "b-side";
+	vector<CatalogTrack> releases = {sp("single", "USABC1234567", "hit"), sp("album", "USABC1234567", "hit"),
+		sp("other", "GBXYZ0000001", "b-side")};
 	CHECK(sl.addSharedlistTracks(releases) == 0);
 	CHECK(sl.syncSharedlistTracks(releases, id2, ALICE) == 0);
 	CHECK(order(id2) == "isrc:USABC1234567,isrc:GBXYZ0000001");
 	auto hit = db.query<StringModel>("select spotify_id from tracks where track_key = 'isrc:USABC1234567'", {});
 	CHECK(!hit.empty() && hit[0].value == "single");
+	// the same recording from another service joins that row: its id goes in its own column
+	CatalogTrack apple_hit = sp("1440806041", "USABC1234567", "hit");
+	apple_hit.service = "apple";
+	CHECK(sl.addSharedlistTracks({apple_hit}) == 0);
+	hit = db.query<StringModel>("select spotify_id || '|' || apple_id from tracks where track_key = 'isrc:USABC1234567'", {});
+	CHECK(!hit.empty() && hit[0].value == "single|1440806041");
+	CatalogTrack unknown = sp("x"); unknown.service = "tidal";
+	CHECK(sl.addSharedlistTracks({unknown}) == -1); // no column for it: refused
 
 	// spotify search parsing: skips null items, keeps isrc
-	auto found = Sharedlist::parseSpotifySearch(R"({"tracks":{"items":[
+	auto found = SpotifyService::parseSearch(R"({"tracks":{"items":[
 		{"id":"s1","name":"song","duration_ms":1000,"explicit":true,
 		 "album":{"id":"a1","name":"alb","release_date":"2020","images":[{"url":"http://img"}]},
 		 "artists":[{"name":"x"},{"name":"y"}],"external_ids":{"isrc":"USABC1234567"}},
@@ -230,8 +238,8 @@ int main(int argc, char** argv) {
 	CHECK(found.size() == 1);
 	CHECK(!found.empty() && found[0].id == "s1" && found[0].key() == "isrc:USABC1234567" && found[0].artists.size() == 2
 		&& found[0].image_url == "http://img" && found[0].explicit_);
-	CHECK(Sharedlist::parseSpotifySearch("{\"error\":{\"status\":401}}").empty());
-	CHECK(Sharedlist::parseSpotifySearch("not json").empty());
+	CHECK(SpotifyService::parseSearch("{\"error\":{\"status\":401}}").empty());
+	CHECK(SpotifyService::parseSearch("not json").empty());
 
 	cout << (failures ? "FAILED" : "all passed") << endl;
 	return failures ? 1 : 0;

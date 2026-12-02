@@ -8,9 +8,6 @@
 
 using namespace std;
 
-// SPOTIFY_ACCOUNTS_BASE overrides the endpoint (tests point it at a fake upstream)
-static const string SPOTIFY_ACCOUNTS = getenv("SPOTIFY_ACCOUNTS_BASE") ? getenv("SPOTIFY_ACCOUNTS_BASE") : "https://accounts.spotify.com/";
-
 UserModel User::getUser(const string& username) const {
 	DbParams params = {username};
 	const string sql = "select id, username, salt, hashword from users where username = ?";
@@ -72,28 +69,36 @@ static const string LINK_COLUMNS =
 	" coalesce(external_id, ''), coalesce(display_name, ''), coalesce(image_url, ''), coalesce(product, ''),"
 	" coalesce(region, ''), coalesce(linked_at, '')";
 
-int User::saveSpotifyTokens(int user_id, const string& access_token, const string& refresh_token, int expires_in) const {
-	string access = crypto->sealToken(access_token), refresh = crypto->sealToken(refresh_token);
-	if (access.empty() || refresh.empty()) {
-		cerr << "not saving spotify tokens for user " << user_id << ": SHAREDLIST_TOKEN_KEY isn't configured" << endl;
+int User::saveLink(int user_id, const string& service, const string& access_token, const string& refresh_token,
+		int expires_in, const string& region) const {
+	string access = crypto->sealToken(access_token);
+	string refresh = refresh_token.empty() ? "" : crypto->sealToken(refresh_token);
+	if (access.empty() || (!refresh_token.empty() && refresh.empty())) {
+		cerr << "not saving " << service << " tokens for user " << user_id << ": SHAREDLIST_TOKEN_KEY isn't configured" << endl;
 		return 1;
 	}
-	DbParams params = {user_id, access, refresh, static_cast<int64_t>(std::time(nullptr)) + expires_in};
+	DbValue refresh_v = refresh.empty() ? DbValue(nullptr) : DbValue(refresh);
+	DbValue expires_v = expires_in > 0 ? DbValue(static_cast<int64_t>(std::time(nullptr)) + expires_in) : DbValue(nullptr);
+	DbValue region_v = region.empty() ? DbValue(nullptr) : DbValue(region);
 	const string sql =
-		"insert into service_links (user_id, service, access_token, refresh_token, expires_at) values (?, 'spotify', ?, ?, ?)"
+		"insert into service_links (user_id, service, access_token, refresh_token, expires_at, region) values (?, ?, ?, ?, ?, ?)"
 		" on conflict(user_id, service) do update set access_token = excluded.access_token,"
-		" refresh_token = excluded.refresh_token, expires_at = excluded.expires_at, updated_at = current_timestamp";
-	if (db->prepareStatement(sql, params) == 1) return 1;
-	claimDefault(db, user_id, "spotify");
-	return db->prepareStatement("update spotify_state set valid = 0 where user_id = ?", {user_id});
+		" refresh_token = coalesce(excluded.refresh_token, service_links.refresh_token),"
+		" expires_at = excluded.expires_at, region = coalesce(excluded.region, service_links.region),"
+		" updated_at = current_timestamp";
+	if (db->prepareStatement(sql, {user_id, service, access, refresh_v, expires_v, region_v}) == 1) return 1;
+	claimDefault(db, user_id, service);
+	return 0;
 }
 
-int User::saveSpotifyProfile(int user_id, const crow::json::rvalue& profile) const {
-	DbParams params = {jsonString(profile, "id"), jsonString(profile, "display_name"), firstImageUrl(profile),
-		jsonString(profile, "product"), jsonString(profile, "country"), user_id};
+int User::saveProfile(int user_id, const string& service, const AccountProfile& p) const {
 	const string sql = "update service_links set external_id = ?, display_name = ?, image_url = ?, product = ?,"
-		" region = ?, updated_at = current_timestamp where user_id = ? and service = 'spotify'";
-	return db->prepareStatement(sql, params);
+		" region = coalesce(nullif(?, ''), region), updated_at = current_timestamp where user_id = ? and service = ?";
+	return db->prepareStatement(sql, {p.id, p.display_name, p.image_url, p.product, p.region, user_id, service});
+}
+
+int User::consumeOauthStates(int user_id) const {
+	return db->prepareStatement("update spotify_state set valid = 0 where user_id = ?", {user_id});
 }
 
 optional<ServiceLinkModel> User::link(int user_id, const string& service) const {
@@ -128,69 +133,34 @@ int User::setDefaultService(int user_id, const string& service) const {
 	return db->prepareStatement("update users set default_service = ? where id = ?", {service, user_id});
 }
 
-int User::linkApple(int user_id, const string& music_user_token, const string& storefront) const {
-	string sealed = crypto->sealToken(music_user_token);
-	if (sealed.empty()) {
-		cerr << "not saving apple music token for user " << user_id << ": SHAREDLIST_TOKEN_KEY isn't configured" << endl;
-		return 1;
-	}
-	const string sql =
-		"insert into service_links (user_id, service, access_token, region) values (?, 'apple', ?, ?)"
-		" on conflict(user_id, service) do update set access_token = excluded.access_token,"
-		" region = excluded.region, updated_at = current_timestamp";
-	if (db->prepareStatement(sql, {user_id, sealed, storefront}) == 1) return 1;
-	claimDefault(db, user_id, "apple");
-	return 0;
-}
-
-string User::appleUserToken(int user_id) const {
-	auto l = link(user_id, "apple");
-	if (!l || l->access_token.empty()) return "";
-	auto token = crypto->openToken(l->access_token);
-	return token ? *token : "";
-}
-
-string User::getValidAccessToken(int user_id, const HttpClient& http) const {
-	auto l = link(user_id, "spotify");
-	if (!l || l->refresh_token.empty()) return "";
+UserAuth User::auth(int user_id, MusicService& service) const {
+	UserAuth out;
+	auto l = link(user_id, service.name());
+	if (!l || l->access_token.empty()) return out;
+	out.region = l->region;
 	bool legacy_access = false, legacy_refresh = false;
 	auto access = crypto->openToken(l->access_token, &legacy_access);
 	auto refresh = crypto->openToken(l->refresh_token, &legacy_refresh);
 	if (!access || !refresh) {
-		cerr << "can't decrypt spotify tokens for user " << user_id << " (SHAREDLIST_TOKEN_KEY changed?)" << endl;
-		return "";
+		cerr << "can't decrypt " << service.name() << " tokens for user " << user_id << " (SHAREDLIST_TOKEN_KEY changed?)" << endl;
+		return out;
 	}
-	bool fresh = l->expires_at - static_cast<long long>(std::time(nullptr)) > 60;
-	if (fresh) {
+	long long now = static_cast<long long>(std::time(nullptr));
+	bool expires = l->expires_at > 0;
+	if (!expires || l->expires_at - now > 60) {
 		// tokens saved before encryption existed: seal them now that we've read them
 		if ((legacy_access || legacy_refresh) && crypto->tokenKeyConfigured()) {
-			int remaining = static_cast<int>(l->expires_at - static_cast<long long>(std::time(nullptr)));
-			saveSpotifyTokens(user_id, *access, *refresh, remaining);
+			saveLink(user_id, service.name(), *access, *refresh, expires ? static_cast<int>(l->expires_at - now) : 0);
 		}
-		return *access;
+		out.token = *access;
+		return out;
 	}
-
-	const char* client_id = getenv("SPOTIFY_CLIENT_ID");
-	const char* client_secret = getenv("SPOTIFY_CLIENT_SECRET");
-	if (!client_id || !client_secret) {
-		cerr << "SPOTIFY_CLIENT_ID/SECRET not set" << endl;
-		return "";
-	}
-
-	// refresh tokens are opaque and may contain characters that need escaping
-	char* escaped = curl_easy_escape(nullptr, refresh->c_str(), 0);
-	string post_data = string("grant_type=refresh_token&refresh_token=") + (escaped ? escaped : "");
-	curl_free(escaped);
-
-	string response = http.request(SPOTIFY_ACCOUNTS + "api/token", "POST", post_data, client_id, client_secret);
-	crow::json::rvalue body = crow::json::load(response);
-	if (!body || !body.has("access_token") || !body.has("expires_in")) {
-		cerr << "token refresh failed: " << response << endl;
-		return "";
-	}
-
-	// Spotify only sometimes rotates the refresh token; keep the old one otherwise
-	string new_refresh = body.has("refresh_token") ? string(body["refresh_token"].s()) : *refresh;
-	if (saveSpotifyTokens(user_id, body["access_token"].s(), new_refresh, static_cast<int>(body["expires_in"].i())) == 1) return "";
-	return body["access_token"].s();
+	if (refresh->empty()) return out; // expired and nothing to refresh with: re-link
+	auto grant = service.refresh(*refresh);
+	if (!grant) return out;
+	// services only sometimes rotate the refresh token; keep the old one otherwise
+	string new_refresh = grant->refresh_token.empty() ? *refresh : grant->refresh_token;
+	if (saveLink(user_id, service.name(), grant->access_token, new_refresh, grant->expires_in) == 1) return out;
+	out.token = grant->access_token;
+	return out;
 }

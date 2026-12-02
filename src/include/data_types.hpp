@@ -6,6 +6,7 @@
 #include "http_client.hpp"
 #include "connection_pool.hpp"
 #include "apple_music.hpp"
+#include "spotify_service.hpp"
 #include <memory>
 
 using namespace std;
@@ -14,13 +15,23 @@ struct ScopedRequest {
     std::shared_ptr<ConnectionPool> connPool;
     std::shared_ptr<Crypto> crypto;
     std::shared_ptr<HttpClient> http;
-    std::shared_ptr<AppleMusic> apple; // catalog matching; a no-op unless APPLE_MUSIC_* is set
+    // every music service, behind one interface. spotify / apple are the same objects, typed for
+    // their service-specific extras (oauth sign-in, MusicKit tokens).
+    std::shared_ptr<ServiceRegistry> services;
+    SpotifyService* spotify = nullptr;
+    AppleMusicService* apple = nullptr;
 
     explicit ScopedRequest() {
         connPool = make_shared<ConnectionPool>();
         crypto = make_shared<Crypto>();
         http = make_shared<HttpClient>();
-        apple = make_shared<AppleMusic>(AppleMusic::configFromEnv());
+        services = make_shared<ServiceRegistry>();
+        auto s = SpotifyService::fromEnv(httpVia(*http));
+        spotify = s.get();
+        services->add(std::move(s));
+        auto a = make_unique<AppleMusicService>(AppleMusicService::configFromEnv(), httpVia(*http));
+        apple = a.get();
+        services->add(std::move(a));
     }
 
     struct context {
@@ -43,7 +54,7 @@ struct ScopedRequest {
         }
         c.user_ = std::make_unique<User>(db, crypto.get());
         c.session_ = std::make_unique<SessionManager>(db, crypto.get());
-        c.sharedlist_ = std::make_unique<Sharedlist>(db, http.get());
+        c.sharedlist_ = std::make_unique<Sharedlist>(db);
 
         c.session_token = cookieValue(req.get_header_value("Cookie"), "session_token");
         c.user_id = c.session_->userIdFromToken(c.session_token);

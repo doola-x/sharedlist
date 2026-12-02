@@ -249,12 +249,12 @@ void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 		return crow::response(200, res);
 	});
 
-	static auto matchJson = [](const AppleSong& song, const string& method, double score) {
+	static auto matchJson = [](const CatalogTrack& song, const string& method, double score) {
 		crow::json::wvalue j;
-		j["service"] = "apple";
+		j["service"] = song.service;
 		j["id"] = song.id;
 		j["name"] = song.name;
-		j["artists"] = song.artists;
+		j["artists"] = song.artistNames();
 		j["album"] = song.album;
 		j["url"] = song.url;
 		j["image_url"] = song.image_url;
@@ -279,29 +279,36 @@ void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 		auto facts = ctx.sharedlist_->getTrackFacts(key);
 		if (!facts) return errorResponse(404, "unknown track");
 
-		auto& apple = *app.get_middleware<ScopedRequest>().apple;
+		MusicService& apple = *app.get_middleware<ScopedRequest>().apple;
 		string storefront = ctx.sharedlist_->userCountry(ctx.user_id);
-		if (storefront.empty()) storefront = apple.fallbackStorefront();
+		if (storefront.empty()) storefront = apple.defaultRegion();
 		for (auto& c : storefront) c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+
+		// what we know about the stored track, as the query for the other service
+		CatalogTrack query;
+		query.isrc = facts->isrc;
+		query.name = facts->name;
+		query.duration_ms = facts->duration_ms;
+		for (size_t start = 0; start <= facts->artists.size();) {
+			size_t end = facts->artists.find(", ", start);
+			string a = facts->artists.substr(start, end == string::npos ? string::npos : end - start);
+			if (!a.empty()) query.artists.push_back(a);
+			if (end == string::npos) break;
+			start = end + 2;
+		}
 
 		vector<crow::json::wvalue> matches;
 		if (!facts->apple_id.empty()) {
 			// already settled: our own title/artist describe it
-			AppleSong saved;
+			CatalogTrack saved = query;
+			saved.service = "apple";
 			saved.id = facts->apple_id;
-			saved.name = facts->name;
-			saved.artists = facts->artists;
 			saved.url = "https://music.apple.com/" + storefront + "/song/" + facts->apple_id;
 			matches.push_back(matchJson(saved, "saved", 1.0));
 		} else if (apple.configured()) {
-			string dev_token = apple.developerToken();
-			if (!dev_token.empty()) {
-				auto& http = *app.get_middleware<ScopedRequest>().http;
-				auto found = AppleMusic::candidates({facts->isrc, facts->name, facts->artists, facts->duration_ms},
-					storefront, [&](const string& url) { return http.request(url, "GET", "", "", "", dev_token); });
-				if (!found.empty() && found[0].method == "isrc") ctx.sharedlist_->setAppleId(key, found[0].song.id);
-				for (auto& m : found) matches.push_back(matchJson(m.song, m.method, m.score));
-			}
+			auto found = candidates(apple, query, storefront);
+			if (!found.empty() && found[0].method == "isrc") ctx.sharedlist_->setAppleId(key, found[0].track.id);
+			for (auto& m : found) matches.push_back(matchJson(m.track, m.method, m.score));
 		}
 		crow::json::wvalue res;
 		res["matches"] = crow::json::wvalue(std::move(matches));
@@ -353,10 +360,12 @@ void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 			in_list = ctx.sharedlist_->trackIdsInList(list_id);
 		}
 
-		string token = ctx.user_->getValidAccessToken(ctx.user_id, *app.get_middleware<ScopedRequest>().http);
-		if (token.empty()) return errorResponse(409, "no linked music service");
+		// spotify for now; searching the user's default service is the next step
+		MusicService& spotify = *app.get_middleware<ScopedRequest>().spotify;
+		UserAuth auth = ctx.user_->auth(ctx.user_id, spotify);
+		if (!auth) return errorResponse(409, "no linked music service");
 
-		auto tracks = ctx.sharedlist_->searchSpotify(token, query, limit);
+		auto tracks = spotify.search(query, limit, auth.region);
 		if (!tracks.empty() && ctx.sharedlist_->addSharedlistTracks(tracks) == -1) {
 			return errorResponse(500, "could not cache search results");
 		}
@@ -369,9 +378,7 @@ void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 			item["spotify_id"] = t.id;
 			item["service"] = "spotify";
 			item["name"] = t.name;
-			string artists;
-			for (size_t i = 0; i < t.artists.size(); i++) artists += (i ? ", " : "") + t.artists[i];
-			item["artists"] = artists;
+			item["artists"] = t.artistNames();
 			item["album"] = t.album;
 			item["image_url"] = t.image_url;
 			item["duration_ms"] = t.duration_ms;
@@ -584,13 +591,13 @@ void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 		}
 
 		// sharedlists created before metadata caching: backfill from the origin once
-		if (info.name.empty() && info.origin_type == "spotify") {
-			string access_token = ctx.user_->getValidAccessToken(ctx.user_id, *app.get_middleware<ScopedRequest>().http);
-			SharedlistMetaModel meta;
-			if (!access_token.empty()
-				&& ctx.sharedlist_->fetchSpotifyPlaylistMeta(access_token, info.origin_id, meta)
-				&& ctx.sharedlist_->saveSharedlistMeta(sharedlist_id, meta) == 0) {
-				ctx.sharedlist_->getSharedlistInfo(sharedlist_id, info);
+		if (info.name.empty()) {
+			if (MusicService* origin = app.get_middleware<ScopedRequest>().services->get(info.origin_type)) {
+				UserAuth auth = ctx.user_->auth(ctx.user_id, *origin);
+				auto meta = auth ? origin->playlist(auth, info.origin_id) : nullopt;
+				if (meta && ctx.sharedlist_->saveSharedlistMeta(sharedlist_id, *meta) == 0) {
+					ctx.sharedlist_->getSharedlistInfo(sharedlist_id, info);
+				}
 			}
 		}
 
@@ -619,36 +626,36 @@ void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 			err["status"] = "not signed in";
 			return crow::response(401, err);
 		}
-		string origin_type = body["origin_type"].s();
-		string origin_id = body["origin_id"].s();
+		string origin_type = body ? jsonString(body, "origin_type") : "";
+		string origin_id = body ? jsonString(body, "origin_id") : "";
 		crow::json::wvalue res;
+		MusicService* origin = app.get_middleware<ScopedRequest>().services->get(origin_type);
+		if (!origin || origin_id.empty()) {
+			res["status"] = "failure";
+			return crow::response(400, res);
+		}
+		// check the link before creating anything, so a failure doesn't leave an empty list behind
+		UserAuth auth = ctx.user_->auth(ctx.user_id, *origin);
+		if (!auth) {
+			res["status"] = "failure";
+			return crow::response(401, res);
+		}
 
-		UserModel fetched_user = ctx.user_->getUserById(ctx.user_id);
-
-		int sharedlist_id = ctx.sharedlist_->createSharedlist(fetched_user.id, origin_type, origin_id);
+		int sharedlist_id = ctx.sharedlist_->createSharedlist(ctx.user_id, origin_type, origin_id);
 		if (sharedlist_id == -1) {
 			res["status"] = "failure";
 			return crow::response(400, res);
 		}
 
-		string access_token = ctx.user_->getValidAccessToken(fetched_user.id, *app.get_middleware<ScopedRequest>().http);
-		if (access_token.empty()) {
-			res["status"] = "failure";
-			return crow::response(401, res);
-		}
-		auto tracks = ctx.sharedlist_->fetchSpotifyTracks(access_token, origin_id);
+		auto tracks = origin->playlistTracks(auth, origin_id);
 		if (ctx.sharedlist_->addSharedlistTracks(tracks) == -1) {
-            res["status"] = "failure";
+			res["status"] = "failure";
 			return crow::response(400, res);
-
 		}
-		ctx.sharedlist_->syncSharedlistTracks(tracks, sharedlist_id, fetched_user.id);
+		ctx.sharedlist_->syncSharedlistTracks(tracks, sharedlist_id, ctx.user_id);
 
 		// best effort: cache name / cover / owner now so page loads never need the origin
-		SharedlistMetaModel meta;
-		if (ctx.sharedlist_->fetchSpotifyPlaylistMeta(access_token, origin_id, meta)) {
-			ctx.sharedlist_->saveSharedlistMeta(sharedlist_id, meta);
-		}
+		if (auto meta = origin->playlist(auth, origin_id)) ctx.sharedlist_->saveSharedlistMeta(sharedlist_id, *meta);
 
 		res["status"] = "success";
 		res["sharedlist_id"] = sharedlist_id;

@@ -1448,7 +1448,7 @@ function loadContent(page, box) {
 
 function fetchPlaylists() {
 	return new Promise((resolve, reject) => {
-		fetch('/api/spotify_playlists', { method: 'POST', credentials: 'same-origin' })
+		fetch('/api/playlists', { credentials: 'same-origin' })
 		.then(response => {
 			if (response.status === 401) { handleUnauthorized(response); throw new Error('unauthorized'); }
 			return response.json();
@@ -1764,44 +1764,47 @@ function loadAuthd() {
 				child.textContent = row.name.toLowerCase();
 				child.style.transition = ".2s ease";
 				child.style.cursor = "pointer";
-				if (row.images[0].height/4 == 0 || row.images[0].width/4 == 0) return;
+				// playlists from every linked service, one shape. spotify leaves the size off some
+				// covers (mosaics, uploads); those used to be skipped, now they get a default size
+				if (!row.image_url) return;
+				const img = { url: row.image_url, width: row.image_width || 300, height: row.image_height || 300 };
 				const image = document.createElement('div');
-				image.style.width = row.images[0].width/4 + "px";
-				image.style.height = row.images[0].height/4 + "px";
+				image.style.width = img.width/4 + "px";
+				image.style.height = img.height/4 + "px";
 				image.style.position = "relative";
 				image.style.margin = "8px";
 				image.style.border = "2px solid";
 				image.style.display = "inline-block";
-				image.style.backgroundImage = "url('" + row.images[0].url + "')";
+				image.style.backgroundImage = "url('" + img.url + "')";
 				image.style.backgroundSize = "cover";
 				image.style.transition = ".5s ease";
 				image.style.cursor = "pointer";
 				image.addEventListener('mouseover', function() {
 					image.style.border = "3px solid white";
-					image.style.width = row.images[0].width/3.9 + "px";
-					image.style.height = row.images[0].height/3.9 + "px";
+					image.style.width = img.width/3.9 + "px";
+					image.style.height = img.height/3.9 + "px";
 					child.style.color = "slategray";
 				});
 				image.addEventListener('mouseout', function() {
 					image.style.border = "2px solid";
-					image.style.width = row.images[0].width/4 + "px";
-					image.style.height = row.images[0].height/4 + "px";
+					image.style.width = img.width/4 + "px";
+					image.style.height = img.height/4 + "px";
 					child.style.color = "black";
 				});
 				image.addEventListener('click', () => { 
-					makeSharedlist('spotify', row.id) 
+					makeSharedlist(row.service, row.id) 
 				});
-				child.addEventListener('click', () => makeSharedlist('spotify', row.id));
+				child.addEventListener('click', () => makeSharedlist(row.service, row.id));
 				child.addEventListener('mouseover', function() {
 					image.style.border = "3px solid white";
-					image.style.width = row.images[0].width/3.9 + "px";
-					image.style.height = row.images[0].height/3.9 + "px";
+					image.style.width = img.width/3.9 + "px";
+					image.style.height = img.height/3.9 + "px";
 					child.style.color = "slategray";
 				});
 				child.addEventListener('mouseout', function() {
 					image.style.border = "2px solid";
-					image.style.width = row.images[0].width/4 + "px";
-					image.style.height = row.images[0].height/4 + "px";
+					image.style.width = img.width/4 + "px";
+					image.style.height = img.height/4 + "px";
 					child.style.color = "black";
 				});
 				images.appendChild(image);
