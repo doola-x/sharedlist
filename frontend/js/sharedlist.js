@@ -1555,8 +1555,9 @@ function loadContent(page, box) {
 function fetchPlaylists() {
 	return new Promise((resolve, reject) => {
 		fetch('/api/playlists', { credentials: 'same-origin' })
-		.then(response => {
+		.then(async response => {
 			if (response.status === 401) { handleUnauthorized(response); throw new Error('unauthorized'); }
+			if (!response.ok) throw new Error(`the server answered ${response.status}`);
 			return response.json();
 		})
 		.then(data => {
@@ -1871,7 +1872,9 @@ function spawnSignUpIn(page) {
 }
 
 function loadAuthd() {
-	loadContent('home_auth', 'app').then(() => {
+	// the request starts right away, but the page has to exist before either outcome touches it
+	// (a fast failure used to land before the markup and leave the spinner up for good)
+	const pageReady = loadContent('home_auth', 'app').then(() => {
 		const images = document.getElementById('lists-images');
 		if (images && !images.children.length) images.appendChild(spinner('loading your playlists...'));
 	});
@@ -1881,8 +1884,8 @@ function loadAuthd() {
 			loadContent('hint_sharedlist_modal', 'modal');
 		}, 8000));
 	}
-	fetchPlaylists()
-		.then(data => {
+	Promise.all([fetchPlaylists(), pageReady])
+		.then(([data]) => {
 			const lists = document.getElementById('lists');
 			const images = document.getElementById('lists-images');
 			images.querySelector('.spinner')?.remove();
@@ -1949,7 +1952,19 @@ function loadAuthd() {
 				lists.appendChild(child);
 			});
 		})
-		.catch(err => console.error(err));
+		.catch(async err => {
+			// never leave the spinner up: say what happened
+			console.error('Error loading playlists:', err);
+			await pageReady.catch(() => {});
+			const images = document.getElementById('lists-images');
+			if (!images || err.message === 'unauthorized') return;
+			images.querySelector('.spinner')?.remove();
+			const note = document.createElement('div');
+			note.className = 'panel_hint';
+			note.style.padding = '14px';
+			note.textContent = `couldn't load your playlists (${err.message}). try again in a moment.`;
+			images.appendChild(note);
+		});
 }
 
 

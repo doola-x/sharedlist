@@ -274,7 +274,9 @@ void registerUserRoutes(crow::App<ScopedRequest>& app) {
 			UserAuth auth = ctx.user_->auth(ctx.user_id, *service);
 			if (!auth) continue;
 			any_linked = true;
-			for (auto& p : service->playlists(auth)) {
+			auto found = service->playlists(auth);
+			cerr << "playlists: user " << ctx.user_id << " " << service->name() << " -> " << found.size() << endl;
+			for (auto& p : found) {
 				crow::json::wvalue j;
 				j["service"] = p.service;
 				j["id"] = p.id;

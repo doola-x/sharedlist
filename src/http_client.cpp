@@ -29,6 +29,10 @@ string HttpClient::request(
 		curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
 		curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_callback);
 		curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response_data);
+		// a stalled spotify / apple must not hang the request forever (NOSIGNAL: timeouts in threads)
+		curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+		curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 5L);
+		curl_easy_setopt(curl, CURLOPT_TIMEOUT, 20L);
 		string authorization_header = "";
 		string content_type_header = "";
 		if (method == "POST") {
