@@ -1417,18 +1417,7 @@ below 760px the two-column pages stack into one column.
 	scrollbar-color: black #fdf5dd;
 }
 .home_activity .panel_heading { margin: 18px 0 0; }
-.home_activity .activity_list { margin: 6px 0 0; }
 .main-panel .home_activity span { display: inline; padding: 0; } /* undo the generic .main-panel span */
-.home_activity li.activity { margin-top: 12px; }
-.home_activity li.empty {
-	font-family: "DotGothic16", sans-serif;
-	font-size: 13px;
-	color: slategray;
-	margin-top: 10px;
-	list-style: none;
-}
-.activity_list_link { color: black; }
-.activity_list_link:hover { color: slategray; }
 
 /* iOS zooms into any focused field under 16px, which is jarring. on phones and touch screens
    every field is 16px, so tapping one never zooms (pinch-zoom still works). */
@@ -1444,3 +1433,40 @@ below 760px the two-column pages stack into one column.
 /* home: greeting, then service status, then activity, at every width */
 .home-panel { display: flex; flex-direction: column; }
 .home-panel #greeting { order: -1; }
+
+/* home activity as a terminal session: nushell table + rustc diagnostics.
+   colors follow rustc / nushell defaults on a dark background. */
+.terminal {
+	margin: 8px 0 0;
+	padding: 12px 14px;
+	background: #16161e;
+	color: #c0caf5;
+	border: 2px solid black;
+	border-radius: 2px;
+	box-shadow: 6px 6px 0 0 black;
+	font-family: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+	font-size: 12px;
+	line-height: 1.25; /* tight, like a terminal, so box-drawing lines join up */
+	white-space: pre;
+	overflow-x: auto;
+	scrollbar-width: thin;
+	scrollbar-color: #565f89 #16161e;
+}
+.terminal .t-bold { font-weight: bold; }
+.terminal .t-dim { color: #565f89; }
+.terminal .t-prompt { color: #9ece6a; font-weight: bold; }
+.terminal .t-cmd { color: #7dcfff; }
+.terminal .t-head { color: #9ece6a; font-weight: bold; }  /* nushell headers + index */
+.terminal .t-gutter { color: #7aa2f7; font-weight: bold; } /* rustc's blue --> and | */
+.terminal .t-add { color: #9ece6a; }
+.terminal .t-remove { color: #f7768e; }
+.terminal .t-move { color: #e0af68; }
+.terminal .t-edit { color: #7dcfff; }
+.terminal .t-warn { color: #e0af68; }
+.terminal .t-help { color: #9ece6a; }
+.terminal .t-ok { color: #9ece6a; }
+.terminal a.t-listname { color: #c0caf5; text-decoration: none; }
+.terminal a.t-listname:hover { text-decoration: underline; }
+@media (max-width: 760px) {
+	.terminal { font-size: 11px; padding: 10px; box-shadow: 4px 4px 0 0 black; }
+}

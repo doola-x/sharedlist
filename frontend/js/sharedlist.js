@@ -964,33 +964,195 @@ function activityCard(b, withList) {
 	return li;
 }
 
-// home: recent changes across all of your sharedlists
+// home: recent changes across all of your sharedlists, rendered like a terminal session:
+// a nushell-style summary table, then each batch of changes as a rustc-style diagnostic.
+// everything is built from text nodes, never innerHTML, since names and titles are user data.
+
+const ACTIVITY_KINDS = {
+	add_track:    { verb: 'added',   code: 'A', mark: '+', cls: 'add' },
+	remove_track: { verb: 'removed', code: 'R', mark: '-', cls: 'remove' },
+	move_track:   { verb: 'moved',   code: 'M', mark: '~', cls: 'move' },
+	change_meta:  { verb: 'edited',  code: 'E', mark: '~', cls: 'edit' },
+};
+
+// a terminal "pen": appends colored spans / plain text / links to a <pre>
+function terminalPen(pre) {
+	const span = (cls, text) => {
+		const s = document.createElement('span');
+		if (cls) s.className = cls.split(' ').map(c => `t-${c}`).join(' ');
+		s.textContent = text;
+		pre.appendChild(s);
+	};
+	return {
+		text: t => pre.appendChild(document.createTextNode(t)),
+		span,
+		link: (cls, text, href) => {
+			const a = document.createElement('a');
+			a.className = cls.split(' ').map(c => `t-${c}`).join(' ');
+			a.href = href;
+			a.textContent = text;
+			pre.appendChild(a);
+		},
+		nl: () => pre.appendChild(document.createTextNode('\n')),
+	};
+}
+
+const textWidth = s => [...String(s)].length; // code points, close enough for a monospace grid
+const padTo = (s, w, right = false) => {
+	const gap = ' '.repeat(Math.max(0, w - textWidth(s)));
+	return right ? gap + s : s + gap;
+};
+const clip = (s, max) => textWidth(s) > max ? [...s].slice(0, max - 1).join('') + '…' : s;
+
+// nushell's table: rounded box drawing, green bold header + index column, numbers right-aligned
+function nuTable(pen, headers, rows, numeric) {
+	const all = [headers, ...rows];
+	const widths = headers.map((_, i) => Math.max(...all.map(r => textWidth(r[i]))));
+	const rule = (l, m, r) => { pen.span('dim', l + widths.map(w => '─'.repeat(w + 2)).join(m) + r); pen.nl(); };
+	const row = (cells, isHeader) => {
+		pen.span('dim', '│');
+		cells.forEach((c, i) => {
+			const cls = isHeader || i === 0 ? 'head' : '';
+			pen.text(' ');
+			pen.span(cls, padTo(String(c), widths[i], !isHeader && numeric[i]));
+			pen.text(' ');
+			pen.span('dim', '│');
+		});
+		pen.nl();
+	};
+	rule('╭', '┬', '╮');
+	row(headers, true);
+	rule('├', '┼', '┤');
+	rows.forEach(r => row(r, false));
+	rule('╰', '┴', '╯');
+}
+
+// how many monospace columns fit in the terminal: lines are clipped to it, like a real terminal
+function terminalColumns(pre) {
+	const probe = document.createElement('span');
+	probe.textContent = 'M'.repeat(20);
+	probe.style.visibility = 'hidden';
+	pre.appendChild(probe);
+	const charWidth = probe.getBoundingClientRect().width / 20 || 7;
+	probe.remove();
+	const cs = getComputedStyle(pre);
+	const inner = pre.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+	return Math.max(30, Math.floor(inner / charWidth));
+}
+
+function renderActivityTerminal(pre, batches, elapsedMs) {
+	pre.innerHTML = '';
+	const pen = terminalPen(pre);
+	const me = currentUser ? currentUser.id : -1;
+	pen.span('prompt', '〉'); pen.text(' ');
+	const cols = terminalColumns(pre);
+	const narrow = cols < 76; // the full summary table needs ~76 columns
+	pen.span('cmd', 'activity'); pen.span('dim', narrow ? ' | first 40' : ' | where source != sync | first 40'); pen.nl();
+
+	if (!batches.length) {
+		pen.span('warn bold', 'warning'); pen.span('bold', ': you have no recent activity'); pen.nl();
+		pen.span('gutter', '  = '); pen.span('help bold', 'help');
+		pen.text(clip(': open a sharedlist and add a track to get started', cols - 8)); pen.nl();
+		return;
+	}
+
+	// summary: one row per sharedlist, newest first (the order batches arrive in)
+	const lists = new Map();
+	for (const b of batches) {
+		const name = decodeEntities(b.sharedlist_name) || 'untitled sharedlist';
+		if (!lists.has(b.sharedlist_id)) lists.set(b.sharedlist_id, { name, add: 0, remove: 0, move: 0, edit: 0, last: b.created_at || '' });
+		const l = lists.get(b.sharedlist_id);
+		for (const a of b.actions || []) {
+			const k = ACTIVITY_KINDS[a.kind];
+			if (k) l[k.cls]++;
+		}
+	}
+	// phones get the compact columns so the table fits without scrolling sideways
+	if (narrow) {
+		// the compact table is 28 columns of borders and numbers; the name gets the rest
+		const nameWidth = Math.max(6, Math.min(16, cols - 28));
+		const rows = [...lists.values()].map((l, i) => [i, clip(l.name, nameWidth), l.add, l.remove, l.move + l.edit, (l.last || '').slice(5, 10)]);
+		nuTable(pen, ['#', 'sharedlist', '+', '-', '~', 'last'], rows, [true, false, true, true, true, false]);
+	} else {
+		const rows = [...lists.values()].map((l, i) => [i, clip(l.name, 28), l.add, l.remove, l.move, l.edit, (l.last || '').split(' ')[0]]);
+		nuTable(pen, ['#', 'sharedlist', 'added', 'removed', 'moved', 'edited', 'last change'], rows,
+			[true, false, true, true, true, true, false]);
+	}
+	pen.nl();
+
+	// each batch as a diagnostic
+	for (const b of batches) {
+		const actions = b.actions || [];
+		const kinds = new Set(actions.map(a => a.kind));
+		const k = kinds.size === 1 ? ACTIVITY_KINDS[[...kinds][0]] : { verb: 'changed', code: 'C', cls: 'edit' };
+		if (!k) continue;
+		const n = actions.length;
+		const what = actions.every(a => a.kind === 'change_meta') ? (n === 1 ? 'detail' : 'details') : (n === 1 ? 'track' : 'tracks');
+		const code = `${k.verb}[${k.code}${String(b.batch_id).padStart(4, '0')}]`;
+		const lead = `: ${n} ${what} in `;
+		const name = clip(decodeEntities(b.sharedlist_name) || 'untitled sharedlist', Math.max(8, Math.min(40, cols - textWidth(code + lead) - 2)));
+		pen.span(`${k.cls} bold`, code);
+		pen.span('bold', lead);
+		pen.link('bold listname', `\`${name}\``, `#/sharedlist/${b.sharedlist_id}`);
+		pen.nl();
+
+		const lineNo = a => a.kind === 'move_track' ? (a.to ?? 0) + 1 : (a.position ?? -1) >= 0 ? a.position + 1 : '';
+		const gutterW = Math.max(1, ...actions.map(a => textWidth(lineNo(a))));
+		const blank = ' '.repeat(gutterW);
+		const who = b.actor_id === me ? 'you' : b.actor;
+		const when = cols < 50 ? (b.created_at || '').slice(5, 16) : (b.created_at || '');
+		pen.span('gutter', `${blank}--> `); pen.text(clip(`${who} · ${when}`, cols - gutterW - 4)); pen.nl();
+		pen.span('gutter', `${blank} |`); pen.nl();
+		for (const a of actions) {
+			const ak = ACTIVITY_KINDS[a.kind] || k;
+			const label = clip(a.kind === 'change_meta'
+				? `${a.field}: "${a.new}"`
+				: (a.track ? `${a.track.name} · ${a.track.artists}` : (a.track_id || '')), Math.min(64, cols - gutterW - 5 - (a.kind === 'move_track' ? 9 : 0)));
+			pen.span('gutter', `${padTo(String(lineNo(a)), gutterW, true)} | `);
+			pen.span(ak.cls, `${ak.mark} `); pen.text(label); pen.nl();
+			pen.span('gutter', `${blank} | `);
+			pen.span(`${ak.cls} bold`, '  ' + '^'.repeat(Math.max(1, textWidth(label))));
+			if (a.kind === 'move_track') pen.span(ak.cls, narrow ? ` from #${(a.from ?? 0) + 1}` : ` moved from #${(a.from ?? 0) + 1}`);
+			pen.nl();
+		}
+		if (b.approved_by) {
+			// the --> line already says who suggested it; phones drop the repeat
+			pen.span('gutter', `${blank} = `); pen.span('bold', 'note');
+			const note = narrow ? `: approved by ${b.approved_by}` : `: suggested by ${who}, approved by ${b.approved_by}`;
+			pen.text(clip(note, cols - gutterW - 7)); pen.nl();
+		}
+		pen.nl();
+	}
+	const total = batches.reduce((sum, b) => sum + (b.actions || []).length, 0);
+	pen.span('ok bold', '    Finished');
+	const changes = `${total} ${total === 1 ? 'change' : 'changes'}`;
+	const from = narrow ? '' : ` from ${lists.size} ${lists.size === 1 ? 'sharedlist' : 'sharedlists'}`;
+	pen.text(` ${changes}${from} in ${(elapsedMs / 1000).toFixed(2)}s`);
+	pen.nl();
+}
+
 async function loadHomeActivity() {
-	const list = document.getElementById('home_activity');
-	if (!list) return;
-	list.innerHTML = '';
-	list.appendChild(spinner('loading recent activity...'));
+	const pre = document.getElementById('home_activity');
+	if (!pre) return;
+	pre.innerHTML = '';
+	const pen = terminalPen(pre);
+	pen.span('ok bold', '   Compiling'); pen.text(' activity (fetching recent changes...)'); pen.nl();
+	const started = performance.now();
 	try {
 		const res = await fetch('/api/activity?limit=40', { cache: 'no-store' });
 		if (res.status === 401) { handleUnauthorized(res); return; }
-		const batches = res.ok ? ((await res.json()).items || []) : null;
-		list.innerHTML = '';
-		if (!batches) { list.appendChild(emptyNote('could not load recent activity.')); return; }
-		if (!batches.length) { list.appendChild(emptyNote('you have no recent activity.')); return; }
-		batches.forEach(b => list.appendChild(activityCard(b, true)));
+		if (!res.ok) throw new Error(`status ${res.status}`);
+		const batches = (await res.json()).items || [];
+		renderActivityTerminal(pre, batches, performance.now() - started);
 	} catch (err) {
 		console.error('Error fetching home activity:', err);
-		list.innerHTML = '';
-		list.appendChild(emptyNote('could not load recent activity.'));
+		pre.innerHTML = '';
+		const p = terminalPen(pre);
+		p.span('remove bold', 'error'); p.span('bold', ': could not load recent activity'); p.nl();
+		p.span('gutter', '  = '); p.span('help bold', 'help'); p.text(': refresh the page to try again'); p.nl();
 	}
 }
 
-function emptyNote(text) {
-	const li = document.createElement('li');
-	li.className = 'empty';
-	li.textContent = text;
-	return li;
-}
 
 async function decideSuggestion(sharedlistId, suggestionId, decision) {
 	const hint = document.getElementById('changes_hint');
