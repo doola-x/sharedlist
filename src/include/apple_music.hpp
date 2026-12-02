@@ -63,9 +63,20 @@ public:
 	// cached; re-signed a day before it expires. "" if signing fails.
 	string developerToken();
 
-	// ES256 JWT as Apple expects: header {alg, kid}, claims {iss, iat, exp}. "" on failure.
+	// ES256 JWT as Apple expects: header {alg, kid}, claims {iss, iat, exp[, origin]}. "" on failure.
+	// origins (e.g. "https://sharedlist.us") restrict where a browser may use the token.
 	static string signDeveloperToken(const string& team_id, const string& key_id, const string& pem,
-		int64_t issued_at, int64_t expires_at);
+		int64_t issued_at, int64_t expires_at, const vector<string>& origins = {});
+
+	// a short-lived token for MusicKit JS in the browser (which can't be kept secret), limited to
+	// SHAREDLIST_ORIGIN when set. separate from the server's own token. "" if unconfigured.
+	struct BrowserToken { string token; int64_t expires_at = 0; };
+	BrowserToken browserToken();
+
+	// checks a music user token by asking apple for that user's storefront; nullopt if apple
+	// rejects it. get_with_user_token must send the developer token and Music-User-Token header.
+	static string storefrontUrl();
+	static optional<string> parseStorefront(const string& body);
 
 	static string isrcLookupUrl(const string& storefront, const vector<string>& isrcs);
 	static string searchUrl(const string& storefront, const string& term, int limit);
@@ -82,7 +93,9 @@ public:
 
 private:
 	optional<Config> config;
+	vector<string> origins; // SHAREDLIST_ORIGIN, comma separated
 	mutex token_mutex;
 	string token;
 	int64_t token_expires_at = 0;
+	BrowserToken browser_token;
 };

@@ -983,9 +983,8 @@ below 760px the two-column pages stack into one column.
 		white-space: nowrap;
 	}
 	.topnav span { display: none; }
-	/* profiles/settings aren't built yet (they show an error page); keep room for sign out */
-	.topnav a[data-page="profiles"],
-	.topnav a[data-page="settings"] { display: none; }
+	/* profiles isn't built yet (it shows an error page); keep room for settings + sign out */
+	.topnav a[data-page="profiles"] { display: none; }
 
 	/* stack sidebar + main panel */
 	.app-content {
@@ -1172,6 +1171,66 @@ below 760px the two-column pages stack into one column.
 	padding: 8px;
 	border-bottom: 2px solid black;
 }
+
+/* settings: one card per music service, then the default-service toggle */
+.settings-panel { overflow-y: auto; }
+.settings_section { padding: 6px 18px 24px; }
+.settings_section .panel_heading { margin: 22px 0 0; }
+.settings_section .panel_hint { margin: 6px 0 0; }
+.settings_account {
+	font-family: "DotGothic16", sans-serif;
+	font-size: 13px;
+	color: slategray;
+	margin-top: 12px;
+}
+.service_cards {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 14px;
+	margin-top: 12px;
+}
+.service_card {
+	flex: 1 1 220px;
+	max-width: 340px;
+	border: 2px solid black;
+	border-radius: 2px;
+	background: white;
+	box-shadow: 4px 4px 0 0 black;
+	padding: 12px;
+}
+.service_name {
+	font-family: "Press Start 2P", system-ui;
+	font-size: 12px;
+}
+.service_status {
+	font-family: "DotGothic16", sans-serif;
+	font-size: 13px;
+	color: slategray;
+	margin-top: 8px;
+	min-height: 18px;
+}
+.service_buttons { display: flex; gap: 8px; margin-top: 10px; }
+.service_buttons button,
+.services_connect button {
+	font-family: "Press Start 2P", system-ui;
+	font-size: 9px;
+	background: transparent;
+	border: 2px solid black;
+	border-radius: 2px;
+	padding: 6px 8px;
+	cursor: pointer;
+}
+.service_buttons button:hover,
+.services_connect button:hover { background: black; color: white; }
+.settings_section .role_toggle { margin-top: 10px; }
+.role_toggle button:disabled { color: #aaa; cursor: not-allowed; background: transparent; }
+
+/* home: connect one or both services */
+.services_connect { flex-wrap: wrap; gap: 10px; }
+.services_connect button { position: static; width: auto; height: auto; top: 0; }
+.main-panel .services_connect span { display: inline; padding: 0; font-size: 12px; }
+.spotify_linked a + a { margin-left: 4px; }
+.home_hint { margin: 4px 14px 0; }
 
 /* touch screens keep :hover after a tap, which left controller buttons grey */
 @media (hover: none) {

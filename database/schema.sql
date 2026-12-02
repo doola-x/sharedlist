@@ -3,7 +3,9 @@ CREATE TABLE IF NOT EXISTS "users" (
 	username text,
 	email text null,
 	hashword text, 
-	salt text
+	salt text,
+	-- service used for search and playback when more than one is linked
+	default_service text check (default_service in ('spotify', 'apple'))
 );
 CREATE TABLE IF NOT EXISTS "sessions" (
 	id integer primary key autoincrement,
@@ -11,15 +13,6 @@ CREATE TABLE IF NOT EXISTS "sessions" (
 	user_id integer not null,
 	expires date not null,
 	foreign key (user_id) references users(id)
-);
-CREATE TABLE IF NOT EXISTS "tokens" (
-	id integer primary key autoincrement,
-	user_id integer not null unique,
-	access_token text not null,
-	refresh_token text not null,
-	expires_at integer not null,
-	created_at datetime default current_timestamp,
-	foreign key (user_id) references users(id) on delete cascade
 );
 CREATE TABLE IF NOT EXISTS "spotify_state" (
 	id integer primary key autoincrement,
@@ -60,16 +53,28 @@ CREATE TABLE IF NOT EXISTS "tracks" (
 	release_date text,
 	isrc text
 );
-CREATE TABLE IF NOT EXISTS "spotify_profiles" (
-	user_id integer primary key,
-	spotify_id text not null,
+-- one row per linked music service per user. tokens are sealed with Crypto::sealToken
+-- (AES-256-GCM, key from SHAREDLIST_TOKEN_KEY), never stored in plain text.
+CREATE TABLE IF NOT EXISTS "service_links" (
+	user_id integer not null,
+	service text not null check (service in ('spotify', 'apple')),
+	access_token text,   -- spotify access token / apple music user token (sealed)
+	refresh_token text,  -- spotify only (sealed)
+	expires_at integer,  -- unix seconds; spotify access token expiry
+	external_id text,    -- the account's id on that service
 	display_name text,
 	image_url text,
-	product text,
-	country text,
+	product text,        -- e.g. spotify "premium"
+	region text,         -- spotify country / apple music storefront
+	linked_at datetime default current_timestamp,
 	updated_at datetime default current_timestamp,
+	primary key (user_id, service),
 	foreign key (user_id) references users(id) on delete cascade
 );
+-- older queries read spotify profile fields through this name
+CREATE VIEW IF NOT EXISTS "spotify_profiles" AS
+	SELECT user_id, external_id AS spotify_id, display_name, image_url, product, region AS country, updated_at
+	FROM service_links WHERE service = 'spotify';
 CREATE TABLE IF NOT EXISTS "sharedlist_tracks" (
 	id integer primary key autoincrement,
 	sharedlist_id integer not null,

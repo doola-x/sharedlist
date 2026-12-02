@@ -105,6 +105,16 @@ int main() {
 		CHECK(!verifyEs256(key, jwt.substr(0, d2) + "x", b64urlDecode(jwt.substr(d2 + 1)))); // tamper -> fails
 	}
 	CHECK(AppleMusic::signDeveloperToken("T", "K", "not a key", 0, 1).empty());
+	{
+		// browser tokens carry the allowed origins; server tokens carry none
+		string scoped = AppleMusic::signDeveloperToken("T", "K", pem, 1, 2, {"https://sharedlist.us"});
+		size_t a = scoped.find('.'), b = scoped.rfind('.');
+		auto claims = crow::json::load(b64urlDecode(scoped.substr(a + 1, b - a - 1)));
+		CHECK(claims && claims.has("origin") && claims["origin"].size() == 1 && string(claims["origin"][0].s()) == "https://sharedlist.us");
+		CHECK(verifyEs256(key, scoped.substr(0, b), b64urlDecode(scoped.substr(b + 1))));
+		auto plain = crow::json::load(b64urlDecode(jwt.substr(d1 + 1, d2 - d1 - 1)));
+		CHECK(plain && !plain.has("origin"));
+	}
 	EVP_PKEY_free(key);
 
 	// the cached token is reused, and unconfigured instances give none
@@ -116,6 +126,10 @@ int main() {
 		AppleMusic configured(AppleMusic::Config{"TEAM", "KID", pem2, "gb"});
 		string t1 = configured.developerToken();
 		CHECK(!t1.empty() && t1 == configured.developerToken() && configured.fallbackStorefront() == "gb");
+		auto browser = configured.browserToken();
+		CHECK(!browser.token.empty() && browser.token != t1 && browser.token == configured.browserToken().token);
+		CHECK(browser.expires_at - time(nullptr) <= 12 * 3600 && browser.expires_at > time(nullptr));
+		CHECK(unconfigured.browserToken().token.empty());
 		EVP_PKEY_free(k2);
 	}
 
@@ -136,6 +150,10 @@ int main() {
 	CHECK(AppleMusic::parseSongs(R"json({"errors":[{"status":"401","title":"Unauthorized"}]})json").empty());
 	CHECK(AppleMusic::parseSearch(R"json({"results":{}})json").empty());
 	CHECK(AppleMusic::parseSongs("<html>").empty());
+	CHECK(AppleMusic::parseStorefront(R"json({"data":[{"id":"gb","type":"storefronts","attributes":{"name":"United Kingdom"}}]})json") == string("gb"));
+	CHECK(!AppleMusic::parseStorefront(R"json({"errors":[{"status":"403","title":"Forbidden"}]})json"));
+	CHECK(!AppleMusic::parseStorefront(R"json({"data":[]})json") && !AppleMusic::parseStorefront(""));
+	CHECK(AppleMusic::storefrontUrl() == "https://api.music.apple.com/v1/me/storefront");
 
 	// --- fuzzy scoring ---
 	AppleSong original{"1", "Midnight City", "M83", "", "", "", "", 243960, false};

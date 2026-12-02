@@ -8,6 +8,7 @@ using namespace std;
 
 // SPOTIFY_API_BASE overrides the endpoint (tests point it at a fake upstream)
 static const string SPOTIFY_API = getenv("SPOTIFY_API_BASE") ? getenv("SPOTIFY_API_BASE") : "https://api.spotify.com/v1/";
+static const string SPOTIFY_ACCOUNTS = getenv("SPOTIFY_ACCOUNTS_BASE") ? getenv("SPOTIFY_ACCOUNTS_BASE") : "https://accounts.spotify.com/";
 
 void registerUserRoutes(crow::App<ScopedRequest>& app) {
 	auto& middleware = app.get_middleware<ScopedRequest>();
@@ -98,10 +99,95 @@ void registerUserRoutes(crow::App<ScopedRequest>& app) {
 		res["status"] = "success";
 		res["id"] = user.id;
 		res["username"] = user.username;
-		res["spotify_linked"] = !ctx.user_->fetchToken(ctx.user_id).refresh_token.empty();
+		// which music services are linked, and which one search / playback default to
+		bool spotify_linked = false;
+		for (const char* s : {"spotify", "apple"}) res["services"][s]["linked"] = false;
+		for (auto& l : ctx.user_->links(ctx.user_id)) {
+			auto& svc = res["services"][l.service];
+			svc["linked"] = true;
+			svc["display_name"] = l.display_name;
+			svc["region"] = l.region;
+			svc["linked_at"] = l.linked_at;
+			if (l.service == "spotify") spotify_linked = !l.refresh_token.empty();
+		}
+		res["services"]["apple"]["available"] = middleware.apple->configured(); // can this server link it?
+		res["default_service"] = ctx.user_->defaultService(ctx.user_id);
+		res["spotify_linked"] = spotify_linked;
 		crow::response response(200, res);
 		response.add_header("Cache-Control", "no-store");
 		return response;
+	});
+
+	// PUT {"default_service": "spotify" | "apple"}: must be a linked service
+	CROW_ROUTE(app, "/settings").methods("PUT"_method)
+	([&](const crow::request& req) {
+		crow::json::wvalue res;
+		const auto& ctx = app.get_context<ScopedRequest>(req);
+		if (ctx.user_id < 0) { res["error"] = "not signed in"; return crow::response(401, res); }
+		auto body = crow::json::load(req.body);
+		string service = body ? jsonString(body, "default_service") : "";
+		if (service != "spotify" && service != "apple") { res["error"] = "default_service must be spotify or apple"; return crow::response(400, res); }
+		if (ctx.user_->setDefaultService(ctx.user_id, service) != 0) { res["error"] = "link " + service + " first"; return crow::response(409, res); }
+		res["default_service"] = service;
+		return crow::response(200, res);
+	});
+
+	// unlink spotify or apple music: forgets the stored tokens
+	CROW_ROUTE(app, "/services/<string>").methods("DELETE"_method)
+	([&](const crow::request& req, const string& service) {
+		crow::json::wvalue res;
+		const auto& ctx = app.get_context<ScopedRequest>(req);
+		if (ctx.user_id < 0) { res["error"] = "not signed in"; return crow::response(401, res); }
+		if (service != "spotify" && service != "apple") { res["error"] = "unknown service"; return crow::response(404, res); }
+		if (ctx.user_->unlink(ctx.user_id, service) != 0) { res["error"] = "could not unlink"; return crow::response(500, res); }
+		res["status"] = "success";
+		res["default_service"] = ctx.user_->defaultService(ctx.user_id);
+		return crow::response(200, res);
+	});
+
+	// a short-lived developer token for MusicKit JS (limited to SHAREDLIST_ORIGIN when set)
+	CROW_ROUTE(app, "/apple/developer_token").methods("GET"_method)
+	([&](const crow::request& req) {
+		crow::json::wvalue res;
+		const auto& ctx = app.get_context<ScopedRequest>(req);
+		if (ctx.user_id < 0) { res["error"] = "not signed in"; return crow::response(401, res); }
+		auto t = middleware.apple->browserToken();
+		if (t.token.empty()) { res["error"] = "apple music isn't set up on this server"; return crow::response(503, res); }
+		res["token"] = t.token;
+		res["expires_at"] = t.expires_at;
+		crow::response response(200, res);
+		response.add_header("Cache-Control", "no-store");
+		return response;
+	});
+
+	// POST {"music_user_token"} from MusicKit's authorize(). apple confirms it (and tells us the
+	// user's storefront) before it's stored, sealed like every other token.
+	CROW_ROUTE(app, "/apple/link").methods("POST"_method)
+	([&](const crow::request& req) {
+		crow::json::wvalue res;
+		const auto& ctx = app.get_context<ScopedRequest>(req);
+		if (ctx.user_id < 0) { res["error"] = "not signed in"; return crow::response(401, res); }
+		auto body = crow::json::load(req.body);
+		string mut = body ? jsonString(body, "music_user_token") : "";
+		// it goes into a request header: refuse anything that could break out of one
+		if (mut.empty() || mut.size() > 4096 || mut.find_first_of("\r\n") != string::npos) {
+			res["error"] = "missing or malformed music_user_token";
+			return crow::response(400, res);
+		}
+		string dev_token = middleware.apple->developerToken();
+		if (dev_token.empty()) { res["error"] = "apple music isn't set up on this server"; return crow::response(503, res); }
+		string reply = middleware.http->request(AppleMusic::storefrontUrl(), "GET", "", "", "", dev_token,
+			{"Music-User-Token: " + mut});
+		auto storefront = AppleMusic::parseStorefront(reply);
+		if (!storefront) { res["error"] = "apple music didn't accept that sign-in, try again"; return crow::response(400, res); }
+		if (ctx.user_->linkApple(ctx.user_id, mut, *storefront) != 0) {
+			res["error"] = "the server can't store the link right now";
+			return crow::response(500, res);
+		}
+		res["status"] = "success";
+		res["storefront"] = *storefront;
+		res["default_service"] = ctx.user_->defaultService(ctx.user_id);
+		return crow::response(200, res);
 	});
 
 	CROW_ROUTE(app, "/signout").methods("POST"_method)
@@ -163,7 +249,7 @@ void registerUserRoutes(crow::App<ScopedRequest>& app) {
 		const char* client_id = getenv("SPOTIFY_CLIENT_ID");
 		const char* client_secret = getenv("SPOTIFY_CLIENT_SECRET");
 		string post_data = "code=" + code + "&redirect_uri=" + url + "&grant_type=authorization_code";
-		string response = middleware.http->request("https://accounts.spotify.com/api/token", "POST", post_data, client_id, client_secret);
+		string response = middleware.http->request(SPOTIFY_ACCOUNTS + "api/token", "POST", post_data, client_id, client_secret);
 		crow::json::rvalue token = crow::json::load(response);
 
 		if (!token || !token.has("access_token") || !token.has("refresh_token") || !token.has("expires_in")) {
@@ -171,7 +257,7 @@ void registerUserRoutes(crow::App<ScopedRequest>& app) {
 			return crow::response(502, res);
 		}
 
-		int updated = ctx.user_->recordToken(state_obj.user_id, state_obj.state, token["access_token"].s(), token["refresh_token"].s(), static_cast<int>(token["expires_in"].i()));
+		int updated = ctx.user_->saveSpotifyTokens(state_obj.user_id, token["access_token"].s(), token["refresh_token"].s(), static_cast<int>(token["expires_in"].i()));
 		if (updated == 1) {
 			res["status"] = "failure";
 			return crow::response(400, res);

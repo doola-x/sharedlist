@@ -22,6 +22,11 @@ g++ "${flags[@]}" -o "$out/test_actions" tests/test_actions.cpp src/sharedlist.c
 	src/dal.cpp src/http_client.cpp "${sqlite[@]}" "${libs[@]}"
 "$out/test_actions" database/schema.sql | grep -v '^created sharedlist'
 
+echo "== test_accounts"
+g++ "${flags[@]}" -o "$out/test_accounts" tests/test_accounts.cpp src/user.cpp src/crypto.cpp \
+	src/dal.cpp src/http_client.cpp "${sqlite[@]}" "${libs[@]}"
+"$out/test_accounts" database/schema.sql
+
 echo "== test_apple"
 g++ "${flags[@]}" -o "$out/test_apple" tests/test_apple.cpp src/apple_music.cpp src/http_client.cpp "${libs[@]}"
 set +e

@@ -17,8 +17,11 @@
 
 using namespace std;
 
-// APPLE_MUSIC_API_BASE overrides the endpoint (tests point it at a fake upstream)
-static const string APPLE_API = getenv("APPLE_MUSIC_API_BASE") ? getenv("APPLE_MUSIC_API_BASE") : "https://api.music.apple.com/v1/catalog/";
+// APPLE_MUSIC_API_BASE overrides the api root (tests point it at a fake upstream)
+static const string APPLE_ROOT = getenv("APPLE_MUSIC_API_BASE") ? getenv("APPLE_MUSIC_API_BASE") : "https://api.music.apple.com/v1/";
+static const string APPLE_API = APPLE_ROOT + "catalog/";
+static constexpr int64_t BROWSER_TOKEN_LIFETIME = 12 * 3600;
+static constexpr int64_t BROWSER_TOKEN_REFRESH_MARGIN = 3600;
 static constexpr int64_t TOKEN_LIFETIME = 30 * 24 * 3600; // apple allows up to ~6 months
 static constexpr int64_t TOKEN_REFRESH_MARGIN = 24 * 3600;
 static constexpr size_t ISRC_BATCH = 25; // apple's filter[isrc] limit
@@ -57,6 +60,12 @@ optional<AppleMusic::Config> AppleMusic::configFromEnv() {
 }
 
 AppleMusic::AppleMusic(optional<Config> c) : config(std::move(c)) {
+	stringstream list(envString("SHAREDLIST_ORIGIN"));
+	for (string o; getline(list, o, ',');) {
+		o.erase(0, o.find_first_not_of(" "));
+		o.erase(o.find_last_not_of(" /") + 1);
+		if (!o.empty()) origins.push_back(o);
+	}
 	if (config) cout << "apple music: catalog matching enabled (key " << config->key_id << ")" << endl;
 	else cout << "apple music: not configured, search results won't include apple matches" << endl;
 }
@@ -100,8 +109,25 @@ static string base64url(const string& s) {
 	return base64url(reinterpret_cast<const unsigned char*>(s.data()), s.size());
 }
 
+AppleMusic::BrowserToken AppleMusic::browserToken() {
+	if (!config) return {};
+	lock_guard<mutex> lock(token_mutex);
+	int64_t now = static_cast<int64_t>(time(nullptr));
+	if (browser_token.token.empty() || now > browser_token.expires_at - BROWSER_TOKEN_REFRESH_MARGIN) {
+		int64_t exp = now + BROWSER_TOKEN_LIFETIME;
+		string t = signDeveloperToken(config->team_id, config->key_id, config->private_key_pem, now, exp, origins);
+		if (t.empty()) return {};
+		browser_token = {t, exp};
+	}
+	return browser_token;
+}
+
+string AppleMusic::storefrontUrl() {
+	return APPLE_ROOT + "me/storefront";
+}
+
 string AppleMusic::signDeveloperToken(const string& team_id, const string& key_id, const string& pem,
-		int64_t issued_at, int64_t expires_at) {
+		int64_t issued_at, int64_t expires_at, const vector<string>& origins) {
 	crow::json::wvalue header;
 	header["alg"] = "ES256";
 	header["kid"] = key_id;
@@ -109,6 +135,11 @@ string AppleMusic::signDeveloperToken(const string& team_id, const string& key_i
 	claims["iss"] = team_id;
 	claims["iat"] = issued_at;
 	claims["exp"] = expires_at;
+	if (!origins.empty()) {
+		vector<crow::json::wvalue> list;
+		for (auto& o : origins) list.push_back(crow::json::wvalue(o));
+		claims["origin"] = crow::json::wvalue(std::move(list));
+	}
 	string signing_input = base64url(header.dump()) + "." + base64url(claims.dump());
 
 	BIO* bio = BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size()));
@@ -227,6 +258,16 @@ vector<AppleSong> AppleMusic::parseSearch(const string& raw) {
 	logApiError(body);
 	if (!body.has("results") || !body["results"].has("songs") || !body["results"]["songs"].has("data")) return {};
 	return songsFromData(body["results"]["songs"]["data"]);
+}
+
+optional<string> AppleMusic::parseStorefront(const string& raw) {
+	auto body = crow::json::load(raw);
+	if (!body || body.t() != crow::json::type::Object) return nullopt;
+	logApiError(body);
+	if (!body.has("data") || body["data"].t() != crow::json::type::List || body["data"].size() == 0) return nullopt;
+	string id = str(body["data"][0], "id");
+	if (id.empty()) return nullopt;
+	return id;
 }
 
 // --- fuzzy matching ---

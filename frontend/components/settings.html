@@ -1,0 +1,35 @@
+<div class="sidebar">
+	<div class="user-panel">
+		<div class="title"> settings </div>
+		<div id="settings_account" class="settings_account"></div>
+	</div>
+</div>
+<div class="main-panel settings-panel">
+	<div class="settings_section">
+		<div class="panel_heading">music services</div>
+		<div class="panel_hint">link one or both. sharedlists work across them.</div>
+		<div class="service_cards">
+			<div class="service_card" id="card_spotify">
+				<div class="service_name">spotify</div>
+				<div class="service_status" id="status_spotify"></div>
+				<div class="service_buttons">
+					<button id="btn_spotify_connect" hidden>connect</button>
+					<button id="btn_spotify_disconnect" hidden>disconnect</button>
+				</div>
+			</div>
+			<div class="service_card" id="card_apple">
+				<div class="service_name">apple music</div>
+				<div class="service_status" id="status_apple"></div>
+				<div class="service_buttons">
+					<button id="btn_apple_connect" hidden>connect</button>
+					<button id="btn_apple_disconnect" hidden>disconnect</button>
+				</div>
+			</div>
+		</div>
+
+		<div class="panel_heading">default service</div>
+		<div class="panel_hint">what search and playback use when both are linked</div>
+		<div id="default_service" class="role_toggle"></div>
+		<div id="settings_hint" class="panel_hint"></div>
+	</div>
+</div>

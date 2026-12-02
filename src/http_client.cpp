@@ -15,7 +15,8 @@ string HttpClient::request(
 	const string& post_data,
 	const string& client_id,
 	const string& client_secret,
-	const string& access_token
+	const string& access_token,
+	const vector<string>& extra_headers
 ) const {
 	CURL* curl;
 	CURLcode res;
@@ -46,6 +47,7 @@ string HttpClient::request(
 		struct curl_slist* headers = nullptr;
 		if (content_type_header != "") headers = curl_slist_append(headers, content_type_header.c_str());
 		if (authorization_header != "") headers = curl_slist_append(headers, authorization_header.c_str());
+		for (auto& h : extra_headers) headers = curl_slist_append(headers, h.c_str());
 		curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
 		res = curl_easy_perform(curl);
 

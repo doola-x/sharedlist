@@ -437,22 +437,158 @@ function roleToggle(current, onChange) {
 	return wrap;
 }
 
-function fillRoleToggle(wrap, current, onChange) {
+// options: [{ value, label, disabled }]; defaults to the editor | viewer roles
+function fillRoleToggle(wrap, current, onChange, options = [{ value: 'editor' }, { value: 'viewer' }]) {
 	wrap.innerHTML = '';
 	wrap.dataset.value = current;
-	['editor', 'viewer'].forEach(role => {
+	options.forEach(opt => {
 		const b = document.createElement('button');
 		b.type = 'button';
-		b.textContent = role;
-		b.classList.toggle('active', role === current);
+		b.textContent = opt.label || opt.value;
+		b.dataset.value = opt.value;
+		b.disabled = !!opt.disabled;
+		b.classList.toggle('active', opt.value === current);
 		b.addEventListener('click', () => {
-			if (wrap.dataset.value === role) return;
-			wrap.dataset.value = role;
-			[...wrap.children].forEach(c => c.classList.toggle('active', c.textContent === role));
-			if (onChange) onChange(role);
+			if (wrap.dataset.value === opt.value) return;
+			wrap.dataset.value = opt.value;
+			[...wrap.children].forEach(c => c.classList.toggle('active', c.dataset.value === opt.value));
+			if (onChange) onChange(opt.value);
 		});
 		wrap.appendChild(b);
 	});
+}
+
+// --- linked services (spotify / apple music) ---
+
+const linkedServices = () => Object.entries(currentUser?.services || {}).filter(([, s]) => s.linked).map(([name]) => name);
+const appleAvailable = () => !!currentUser?.services?.apple?.available;
+
+// MusicKit JS + a short-lived developer token, loaded ahead of time: apple's sign-in is a popup,
+// and browsers only allow popups straight from a click, so the click mustn't wait on the network.
+let musicKitReady = null;
+function prepareAppleMusic() {
+	if (musicKitReady) return musicKitReady;
+	musicKitReady = (async () => {
+		const res = await fetch('/api/apple/developer_token', { cache: 'no-store' });
+		if (!res.ok) throw new Error('apple music is not available');
+		const { token } = await res.json();
+		if (!window.MusicKit) {
+			await new Promise((resolve, reject) => {
+				document.addEventListener('musickitloaded', resolve, { once: true });
+				const s = document.createElement('script');
+				s.src = 'https://js-cdn.music.apple.com/musickit/v3/musickit.js';
+				s.async = true;
+				s.onerror = () => reject(new Error('could not load apple musickit'));
+				document.head.appendChild(s);
+			});
+		}
+		return await MusicKit.configure({ developerToken: token, app: { name: 'sharedlist', build: '1.0.0' } });
+	})();
+	musicKitReady.catch(() => { musicKitReady = null; }); // let a later attempt retry
+	return musicKitReady;
+}
+
+// apple's popup -> a music user token -> the server checks it with apple and stores it encrypted
+async function connectApple(hint) {
+	const say = text => { if (hint) hint.textContent = text; };
+	try {
+		say('opening apple music sign-in...');
+		const music = await prepareAppleMusic();
+		const musicUserToken = await music.authorize();
+		if (!musicUserToken) { say('apple music sign-in was cancelled.'); return false; }
+		const res = await fetch('/api/apple/link', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ music_user_token: musicUserToken })
+		});
+		const data = await res.json().catch(() => ({}));
+		if (!res.ok) { say(data.error || 'could not link apple music.'); return false; }
+		currentUser = await fetchMe();
+		say('apple music connected.');
+		return true;
+	} catch (err) {
+		console.error('apple music sign-in failed', err);
+		say('apple music sign-in failed or was cancelled.');
+		return false;
+	}
+}
+
+async function disconnectService(service, hint) {
+	if (!confirm(`disconnect ${SERVICE_NAMES[service]}? you can connect it again any time.`)) return false;
+	const res = await fetch(`/api/services/${service}`, { method: 'DELETE' });
+	if (res.status === 401) { handleUnauthorized(res); return false; }
+	if (!res.ok) { if (hint) hint.textContent = `could not disconnect ${SERVICE_NAMES[service]}.`; return false; }
+	if (service === 'spotify' && spotifyPlayer) { spotifyPlayer.disconnect(); spotifyPlayer = null; spotifyDeviceId = null; }
+	if (service === 'apple' && window.MusicKit) { try { await MusicKit.getInstance()?.unauthorize(); } catch (e) {} }
+	currentUser = await fetchMe();
+	if (hint) hint.textContent = `${SERVICE_NAMES[service]} disconnected.`;
+	return true;
+}
+
+function renderHomeServices() {
+	const linked = linkedServices();
+	const connect = document.getElementById('services_connect');
+	const status = document.getElementById('services_linked');
+	if (!connect || !status) return;
+	connect.hidden = linked.length > 0;
+	status.hidden = linked.length === 0;
+	document.getElementById('services_status').textContent =
+		linked.map(s => SERVICE_NAMES[s]).join(' + ') + ' connected \u00b7';
+	// importing playlists is spotify-only for now
+	document.getElementById('home_playlists_link').hidden = !linked.includes('spotify');
+	const appleBtn = document.getElementById('home_apple_connect');
+	appleBtn.hidden = !appleAvailable();
+	if (appleAvailable() && !linked.includes('apple')) {
+		prepareAppleMusic().catch(() => {});
+		appleBtn.onclick = async () => {
+			if (await connectApple(document.getElementById('home_hint'))) renderHomeServices();
+		};
+	}
+}
+
+async function loadSettings() {
+	currentUser = (await fetchMe()) || currentUser;
+	if (!currentUser) return;
+	const hint = document.getElementById('settings_hint');
+	const account = document.getElementById('settings_account');
+	if (account) account.textContent = `signed in as ${currentUser.username}`;
+	const services = currentUser.services || {};
+
+	['spotify', 'apple'].forEach(name => {
+		const s = services[name] || {};
+		const status = document.getElementById(`status_${name}`);
+		const connectBtn = document.getElementById(`btn_${name}_connect`);
+		const disconnectBtn = document.getElementById(`btn_${name}_disconnect`);
+		const unavailable = name === 'apple' && !appleAvailable();
+		if (s.linked) {
+			const who = s.display_name ? ` as ${s.display_name}` : '';
+			// apple's region is the storefront (catalog) you're in; spotify's is the account country
+			const region = !s.region ? '' : ` \u00b7 ${s.region.toLowerCase()}${name === 'apple' ? ' store' : ''}`;
+			status.textContent = `connected${who}${region}`;
+		} else {
+			status.textContent = unavailable ? 'not available on this server yet' : 'not connected';
+		}
+		connectBtn.hidden = !!s.linked || unavailable;
+		disconnectBtn.hidden = !s.linked;
+		disconnectBtn.onclick = async () => { if (await disconnectService(name, hint)) loadSettings(); };
+	});
+	document.getElementById('btn_spotify_connect').onclick = () => spotifyAuthLaunch();
+	if (appleAvailable() && !services.apple?.linked) {
+		prepareAppleMusic().catch(() => {});
+		document.getElementById('btn_apple_connect').onclick = async () => { if (await connectApple(hint)) loadSettings(); };
+	}
+
+	const linked = linkedServices();
+	fillRoleToggle(document.getElementById('default_service'), currentUser.default_service || '', async service => {
+		const res = await fetch('/api/settings', {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ default_service: service })
+		});
+		const data = await res.json().catch(() => ({}));
+		hint.textContent = res.ok ? `${SERVICE_NAMES[service]} is now your default.` : (data.error || 'could not save that.');
+		loadSettings();
+	}, ['spotify', 'apple'].map(s => ({ value: s, label: SERVICE_NAMES[s], disabled: !linked.includes(s) })));
 }
 
 // --- add tracks: search the user's own service ---
@@ -1394,13 +1530,10 @@ function route() {
 			const greeting = document.getElementById('greeting');
 			if (greeting) greeting.textContent = `hello, ${currentUser.username}`;
 			if (page === 'home') {
-				const linked = !!currentUser.spotify_linked;
-				const connect = document.getElementById('spotify_connect');
-				const ok = document.getElementById('spotify_linked');
-				if (connect) connect.hidden = linked;
-				if (ok) ok.hidden = !linked;
+				renderHomeServices();
 				loadMySharedlists();
 			}
+			if (page === 'settings') loadSettings();
 		});
 	}
 }

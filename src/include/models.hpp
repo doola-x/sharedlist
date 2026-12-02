@@ -86,21 +86,38 @@ struct SpotifyStateModel {
 	}
 };
 
-struct TokenModel {
-	int id;
-	int user_id;
-	string access_token;
-	string refresh_token;
-	long expires_at = 0;
+// a user's link to one music service. tokens are stored sealed (Crypto::sealToken).
+struct ServiceLinkModel {
+	int user_id = 0;
+	string service;       // "spotify" | "apple"
+	string access_token;  // sealed
+	string refresh_token; // sealed, spotify only
+	long long expires_at = 0;
+	string external_id;
+	string display_name;
+	string image_url;
+	string product;
+	string region;
+	string linked_at;
 
-	static TokenModel fromRow(sqlite3_stmt* stmt) {
-		TokenModel token;
-		token.id = sqlite3_column_int(stmt, 0);
-		token.user_id = sqlite3_column_int(stmt, 1);
-		token.access_token = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 2));
-		token.refresh_token = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 3));
-		token.expires_at = sqlite3_column_int64(stmt, 4);
-		return token;
+	static ServiceLinkModel fromRow(sqlite3_stmt* stmt) {
+		auto text = [&](int i) {
+			const unsigned char* t = sqlite3_column_text(stmt, i);
+			return t ? string(reinterpret_cast<const char*>(t)) : string();
+		};
+		ServiceLinkModel l;
+		l.user_id = sqlite3_column_int(stmt, 0);
+		l.service = text(1);
+		l.access_token = text(2);
+		l.refresh_token = text(3);
+		l.expires_at = sqlite3_column_int64(stmt, 4);
+		l.external_id = text(5);
+		l.display_name = text(6);
+		l.image_url = text(7);
+		l.product = text(8);
+		l.region = text(9);
+		l.linked_at = text(10);
+		return l;
 	}
 };
 
