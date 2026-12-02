@@ -356,9 +356,10 @@ async function selectAdjacentTrack(dir, retried = false) {
 	const tbody = document.querySelector('.tracklist tbody');
 	if (!tbody) return;
 	const current = tbody.querySelector('.row-selected');
-	const target = current
-		? (dir > 0 ? current.nextElementSibling : current.previousElementSibling)
-		: tbody.querySelector('tr.tracklist_item');
+	// step over rows that can't play here (greyed out: not on spotify)
+	const step = r => (dir > 0 ? r.nextElementSibling : r.previousElementSibling);
+	let target = current ? step(current) : tbody.querySelector('tr.tracklist_item');
+	while (target && target.classList.contains('unavailable')) target = step(target);
 	if (target && target.classList.contains('tracklist_item')) {
 		target.click();
 		target.scrollIntoView({ block: 'nearest' });
@@ -388,6 +389,7 @@ async function loadSharedlistInfo(sharedlistId) {
 		set('info_description', decodeEntities(info.description));
 		set('info_owner', info.owner);
 		set('info_origin_owner', info.origin_owner || '-');
+		set('info_origin_label', `${SERVICE_NAMES[info.origin_type] || info.origin_type || 'origin'} playlist by`);
 		set('info_tracks', info.track_count);
 		set('info_runtime', fmtRuntime(info.total_ms));
 		// sqlite current_timestamp is UTC "YYYY-MM-DD HH:MM:SS"
@@ -1522,6 +1524,11 @@ function loadSharedlist(sharedlistId) {
 
 			const tr = e.target.closest('tr.tracklist_item');
 			if (!tr) return;
+			if (tr.classList.contains('unavailable')) {
+				document.getElementById('selected').textContent =
+					`${tr.querySelector('.track_title').textContent} isn't on spotify, so it can't play here`;
+				return;
+			}
 
 			tbody.querySelectorAll('.row-selected').forEach(r => r.classList.remove('row-selected'));
 			tr.classList.add('row-selected');
@@ -1573,6 +1580,8 @@ function loadSharedlist(sharedlistId) {
 					const tr = document.createElement('tr');
 					tr.className = 'tracklist_item';
 					if (track.image_url) tr.dataset.image = track.image_url;
+					// imported from another service with no spotify version: shown, but greyed out
+					if (!track.spotify_id) { tr.classList.add('unavailable'); tr.title = 'not on spotify'; }
 					tr.innerHTML = `<th scope="row">${rowIndex++}</th>` +
 						`<td class="song_select" style="max-width: 20px;"><input type="checkbox"></td>` +
 						`<td class="track_title">${escapeHtml(track.name)}</td>` +
@@ -1762,6 +1771,11 @@ function loadAuthd() {
 				}
 				const child = document.createElement('li');
 				child.textContent = row.name.toLowerCase();
+				// which service it comes from (several can be linked)
+				const tag = document.createElement('span');
+				tag.className = 'playlist_service';
+				tag.textContent = SERVICE_NAMES[row.service] || row.service;
+				child.appendChild(tag);
 				child.style.transition = ".2s ease";
 				child.style.cursor = "pointer";
 				// playlists from every linked service, one shape. spotify leaves the size off some

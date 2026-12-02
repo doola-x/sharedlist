@@ -1470,3 +1470,17 @@ below 760px the two-column pages stack into one column.
 @media (max-width: 760px) {
 	.terminal { font-size: 11px; padding: 10px; box-shadow: 4px 4px 0 0 black; }
 }
+
+/* tracks with no version on your service: listed, but greyed out and not playable */
+tr.tracklist_item.unavailable td { color: #aaa; background: #f4f4f4; }
+tr.tracklist_item.unavailable { cursor: not-allowed; }
+
+/* playlists page: which service each playlist comes from */
+.sidebar .user-panel span.playlist_service {
+	display: inline;
+	padding: 0;
+	margin: 0 0 0 8px;
+	font-family: "DotGothic16", sans-serif;
+	font-size: 11px;
+	color: slategray;
+}

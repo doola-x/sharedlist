@@ -72,7 +72,9 @@ public:
 	unordered_set<string> trackIdsInList(int sharedlist_id) const;
 	// the user's country from their spotify profile, "" if unknown (picks the apple storefront)
 	string userCountry(int user_id) const;
-	int setAppleId(const string& track_key, const string& apple_id) const;
+	// a track's id on one service ("" clears it); 1 for a service with no column.
+	// only_if_missing leaves an id that's already there (e.g. a version someone picked) alone.
+	int setServiceId(const string& track_key, const string& service, const string& id, bool only_if_missing = false) const;
 	optional<TrackFactsModel> getTrackFacts(const string& track_key) const;
 	vector<ActionRecordModel> history(int sharedlist_id, long long since_id, int limit) const;
 	// applied content changes made by people (not sync), newest first, with who approved them

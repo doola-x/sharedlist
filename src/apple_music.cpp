@@ -290,9 +290,104 @@ vector<CatalogTrack> AppleMusicService::lookupIsrcs(const vector<string>& isrcs,
 	return out;
 }
 
-vector<CatalogPlaylist> AppleMusicService::playlists(const UserAuth&) { return {}; }
-optional<CatalogPlaylist> AppleMusicService::playlist(const UserAuth&, const string&) { return nullopt; }
-vector<CatalogTrack> AppleMusicService::playlistTracks(const UserAuth&, const string&) { return {}; }
+// --- a user's library: the developer token plus their music user token ---
+
+// apple's "next" links are paths ("/v1/me/library/...?offset=100"): resolve against the api host
+static string resolveNext(const string& path) {
+	if (path.empty()) return "";
+	if (path.rfind("http", 0) == 0) return path;
+	string host = APPLE_ROOT; // ".../v1/"
+	size_t v1 = host.rfind("v1/");
+	if (v1 != string::npos) host = host.substr(0, v1);
+	return host + (path[0] == '/' ? path.substr(1) : path);
+}
+
+static string artworkUrl(const crow::json::rvalue& attrs, int size) {
+	if (!attrs.has("artwork")) return "";
+	string tmpl = jsonStr(attrs["artwork"], "url"); // ".../{w}x{h}cc.jpg"
+	for (auto [from, to] : {pair<string, string>{"{w}", to_string(size)}, {"{h}", to_string(size)}}) {
+		size_t pos = tmpl.find(from);
+		if (pos != string::npos) tmpl.replace(pos, from.size(), to);
+	}
+	return tmpl;
+}
+
+CatalogPlaylist AppleMusicService::parseLibraryPlaylist(const crow::json::rvalue& item) {
+	CatalogPlaylist p;
+	p.service = "apple";
+	p.id = jsonStr(item, "id");
+	if (!item.has("attributes")) return p;
+	const auto& a = item["attributes"];
+	p.name = jsonStr(a, "name");
+	if (a.has("description")) p.description = jsonStr(a["description"], "standard");
+	p.image_url = artworkUrl(a, 640);
+	if (!p.image_url.empty()) p.image_width = p.image_height = 640; // we ask apple for that size
+	p.snapshot = jsonStr(a, "lastModifiedDate"); // changes whenever the playlist does
+	return p;
+}
+
+// a library song, as the catalog song it came from when there is one: that's where the ISRC and
+// the real apple music id live. songs only in the library (uploads) keep their library id.
+CatalogTrack AppleMusicService::parseLibrarySong(const crow::json::rvalue& item) {
+	if (item.has("relationships") && item["relationships"].has("catalog")) {
+		const auto& data = item["relationships"]["catalog"];
+		if (data.has("data") && data["data"].t() == crow::json::type::List && data["data"].size() > 0) {
+			CatalogTrack t = songFromJson(data["data"][0]);
+			if (!t.id.empty()) return t;
+		}
+	}
+	CatalogTrack t = songFromJson(item);
+	if (item.has("attributes") && item["attributes"].has("playParams")) {
+		string catalog_id = jsonStr(item["attributes"]["playParams"], "catalogId");
+		if (!catalog_id.empty()) t.id = catalog_id;
+	}
+	return t;
+}
+
+vector<CatalogPlaylist> AppleMusicService::playlists(const UserAuth& auth) {
+	if (!configured() || !auth) return {};
+	vector<string> user = {"Music-User-Token: " + auth.token};
+	return fetchAllPages<CatalogPlaylist>(
+		[&](const string& url) { return get(url, user); },
+		APPLE_ROOT + "me/library/playlists?limit=100",
+		[](const crow::json::rvalue& page) {
+			vector<CatalogPlaylist> items;
+			if (page.has("data") && page["data"].t() == crow::json::type::List) {
+				for (auto& item : page["data"]) if (item.t() == crow::json::type::Object) items.push_back(parseLibraryPlaylist(item));
+			}
+			return items;
+		},
+		[](const crow::json::rvalue& page) { return resolveNext(jsonStr(page, "next")); });
+}
+
+optional<CatalogPlaylist> AppleMusicService::playlist(const UserAuth& auth, const string& playlist_id) {
+	if (!configured() || !auth) return nullopt;
+	auto body = crow::json::load(get(APPLE_ROOT + "me/library/playlists/" + urlEscape(playlist_id), {"Music-User-Token: " + auth.token}));
+	if (!body || body.t() != crow::json::type::Object || !body.has("data") || body["data"].t() != crow::json::type::List
+		|| body["data"].size() == 0) return nullopt;
+	auto p = parseLibraryPlaylist(body["data"][0]);
+	if (p.name.empty()) return nullopt;
+	return p;
+}
+
+vector<CatalogTrack> AppleMusicService::playlistTracks(const UserAuth& auth, const string& playlist_id) {
+	if (!configured() || !auth) return {};
+	vector<string> user = {"Music-User-Token: " + auth.token};
+	return fetchAllPages<CatalogTrack>(
+		[&](const string& url) { return get(url, user); },
+		APPLE_ROOT + "me/library/playlists/" + urlEscape(playlist_id) + "/tracks?limit=100&include=catalog",
+		[](const crow::json::rvalue& page) {
+			vector<CatalogTrack> items;
+			if (!page.has("data") || page["data"].t() != crow::json::type::List) return items;
+			for (auto& item : page["data"]) {
+				if (item.t() != crow::json::type::Object) continue;
+				CatalogTrack t = parseLibrarySong(item);
+				if (!t.id.empty()) items.push_back(std::move(t));
+			}
+			return items;
+		},
+		[](const crow::json::rvalue& page) { return resolveNext(jsonStr(page, "next")); });
+}
 
 optional<string> AppleMusicService::verifyUserToken(const string& music_user_token) {
 	if (!configured()) return nullopt;

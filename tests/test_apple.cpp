@@ -262,6 +262,69 @@ int main() {
 		CHECK(candidates(*svc, query("", "", {}, 0), "us").empty());
 	}
 
+	// --- the user's library: playlists and their tracks, with the music user token ---
+	{
+		static const string LIB_PLAYLISTS_1 = R"json({"data":[
+			{"id":"p.ABC","type":"library-playlists","attributes":{"name":"Road Trip","description":{"standard":"windows down"},
+			 "lastModifiedDate":"2026-11-01T10:00:00Z","artwork":{"width":null,"height":null,"url":"https://is1-ssl.mzstatic.com/a/{w}x{h}cc.jpg"}}},
+			{"id":"p.NOART","type":"library-playlists","attributes":{"name":"No Art"}}],
+			"next":"/v1/me/library/playlists?offset=2"})json";
+		static const string LIB_PLAYLISTS_2 = R"json({"data":[{"id":"p.LAST","type":"library-playlists","attributes":{"name":"Last"}}]})json";
+		static const string LIB_TRACKS_1 = R"json({"data":[
+			{"id":"i.1","type":"library-songs","attributes":{"name":"Bohemian Rhapsody","artistName":"Queen","durationInMillis":354947,
+			 "playParams":{"id":"i.1","kind":"song","isLibrary":true,"catalogId":"900000001"}},
+			 "relationships":{"catalog":{"data":[{"id":"900000001","type":"songs","attributes":{"name":"Bohemian Rhapsody","artistName":"Queen",
+			  "albumName":"A Night at the Opera","durationInMillis":354947,"isrc":"gbum71029604","url":"https://music.apple.com/us/song/900000001"}}]}}},
+			{"id":"i.2","type":"library-songs","attributes":{"name":"My Demo","artistName":"Me","durationInMillis":1000,
+			 "playParams":{"id":"i.2","kind":"song","isLibrary":true}},"relationships":{"catalog":{"data":[]}}}],
+			"next":"/v1/me/library/playlists/p.ABC/tracks?offset=2&include=catalog"})json";
+		static const string LIB_TRACKS_2 = R"json({"data":[
+			{"id":"i.3","type":"library-songs","attributes":{"name":"Song B","artistName":"Artist B",
+			 "playParams":{"id":"i.3","kind":"song","isLibrary":true,"catalogId":"900000003"}}}]})json";
+		vector<HttpRequest> seen;
+		AppleMusicService lib(AppleMusicService::Config{"T", "K", svc_pem, "us"}, [&](const HttpRequest& r) -> string {
+			seen.push_back(r);
+			bool user = find(r.headers.begin(), r.headers.end(), string("Music-User-Token: mut-1")) != r.headers.end();
+			if (!user || r.bearer.empty()) return R"json({"errors":[{"status":"401"}]})json";
+			const string& u = r.url;
+			if (u == "https://api.music.apple.com/v1/me/library/playlists?limit=100") return LIB_PLAYLISTS_1;
+			if (u == "https://api.music.apple.com/v1/me/library/playlists?offset=2") return LIB_PLAYLISTS_2;
+			if (u == "https://api.music.apple.com/v1/me/library/playlists/p.ABC")
+				return R"json({"data":[{"id":"p.ABC","type":"library-playlists","attributes":{"name":"Road Trip"}}]})json";
+			if (u == "https://api.music.apple.com/v1/me/library/playlists/p.ABC/tracks?limit=100&include=catalog") return LIB_TRACKS_1;
+			if (u == "https://api.music.apple.com/v1/me/library/playlists/p.ABC/tracks?offset=2&include=catalog") return LIB_TRACKS_2;
+			return R"json({"errors":[{"status":"404"}]})json";
+		});
+		UserAuth mut{"mut-1", "gb"};
+
+		auto pls = lib.playlists(mut);
+		CHECK(pls.size() == 3); // two pages, the "next" path resolved against the api host
+		if (pls.size() == 3) {
+			CHECK(pls[0].service == "apple" && pls[0].id == "p.ABC" && pls[0].name == "Road Trip" && pls[0].description == "windows down");
+			CHECK(pls[0].image_url == "https://is1-ssl.mzstatic.com/a/640x640cc.jpg" && pls[0].image_width == 640);
+			CHECK(pls[0].snapshot == "2026-11-01T10:00:00Z");
+			CHECK(pls[1].image_url.empty() && pls[1].image_width == 0 && pls[2].id == "p.LAST");
+		}
+		CHECK(!seen.empty() && !seen[0].bearer.empty()); // developer token + the user's token
+		CHECK(lib.playlists(UserAuth{}).empty() && lib.playlists(UserAuth{"wrong", "us"}).empty());
+		auto one = lib.playlist(mut, "p.ABC");
+		CHECK(one && one->name == "Road Trip");
+		CHECK(!lib.playlist(mut, "p.MISSING"));
+
+		auto tracks = lib.playlistTracks(mut, "p.ABC");
+		CHECK(tracks.size() == 3);
+		if (tracks.size() == 3) {
+			// the catalog song: real apple id, ISRC (so it keys by recording and matches across services)
+			CHECK(tracks[0].service == "apple" && tracks[0].id == "900000001" && tracks[0].isrc == "GBUM71029604"
+				&& tracks[0].key() == "isrc:GBUM71029604" && tracks[0].album == "A Night at the Opera");
+			// a library-only upload: its library id, no ISRC
+			CHECK(tracks[1].id == "i.2" && tracks[1].isrc.empty() && tracks[1].key() == "apple:i.2");
+			// no catalog relationship sent, but playParams knows the catalog id
+			CHECK(tracks[2].id == "900000003" && tracks[2].name == "Song B");
+		}
+		CHECK(AppleMusicService(nullopt, [](const HttpRequest&) { return string(); }).playlistTracks(mut, "p.ABC").empty());
+	}
+
 	// --- live: only when the server's APPLE_MUSIC_* variables are set ---
 	if (auto config = AppleMusicService::configFromEnv()) {
 		HttpClient http;

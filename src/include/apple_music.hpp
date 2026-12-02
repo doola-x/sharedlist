@@ -30,7 +30,7 @@ public:
 	string defaultRegion() const override { return config ? config->storefront : "us"; }
 	vector<CatalogTrack> search(const string& query, int limit, const string& region) override;
 	vector<CatalogTrack> lookupIsrcs(const vector<string>& isrcs, const string& region) override;
-	// library playlists need the user's music user token; not wired up yet (next step)
+	// the user's library playlists (their music user token is auth.token)
 	vector<CatalogPlaylist> playlists(const UserAuth& auth) override;
 	optional<CatalogPlaylist> playlist(const UserAuth& auth, const string& playlist_id) override;
 	vector<CatalogTrack> playlistTracks(const UserAuth& auth, const string& playlist_id) override;
@@ -55,6 +55,8 @@ public:
 	static vector<CatalogTrack> parseSongs(const string& body);  // /catalog/{sf}/songs response
 	static vector<CatalogTrack> parseSearch(const string& body); // /catalog/{sf}/search response
 	static optional<string> parseStorefront(const string& body);
+	static CatalogPlaylist parseLibraryPlaylist(const crow::json::rvalue& item);
+	static CatalogTrack parseLibrarySong(const crow::json::rvalue& item); // prefers its catalog song
 
 private:
 	string get(const string& url, const vector<string>& headers = {});

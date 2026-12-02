@@ -240,7 +240,8 @@ bool Sharedlist::getSharedlistInfo(int sharedlist_id, SharedlistInfoModel& info)
 
 vector<TrackModel> Sharedlist::getSharedlistTracks(int sharedlist_id, int offset, int limit) const {
 	const string sql =
-		"select t.name, t.artists, t.album, t.spotify_id,"
+		// tracks from another service may have no spotify id (or any of these): never read a null
+		"select coalesce(t.name, ''), coalesce(t.artists, ''), coalesce(t.album, ''), coalesce(t.spotify_id, ''),"
 		" coalesce(t.duration_ms, 0), coalesce(t.image_url, ''), coalesce(t.explicit, 0)"
 		" from tracks t"
 		" join sharedlist_tracks st on st.track_key = t.track_key"
@@ -611,9 +612,13 @@ string Sharedlist::userCountry(int user_id) const {
 	return scalarString(db, "select coalesce(country, '') from spotify_profiles where user_id = ?", {user_id});
 }
 
-int Sharedlist::setAppleId(const string& track_key, const string& apple_id) const {
-	DbValue id = apple_id.empty() ? DbValue(nullptr) : DbValue(apple_id);
-	return db->prepareStatement("update tracks set apple_id = ? where track_key = ?", {id, track_key});
+int Sharedlist::setServiceId(const string& track_key, const string& service, const string& id, bool only_if_missing) const {
+	const char* col = serviceIdColumn(service);
+	if (!col) return 1;
+	DbValue v = id.empty() ? DbValue(nullptr) : DbValue(id);
+	string sql = string("update tracks set ") + col + " = ? where track_key = ?";
+	if (only_if_missing) sql += string(" and coalesce(") + col + ", '') = ''";
+	return db->prepareStatement(sql, {v, track_key});
 }
 
 optional<TrackFactsModel> Sharedlist::getTrackFacts(const string& track_key) const {

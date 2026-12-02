@@ -226,6 +226,16 @@ int main(int argc, char** argv) {
 	CHECK(sl.addSharedlistTracks({apple_hit}) == 0);
 	hit = db.query<StringModel>("select spotify_id || '|' || apple_id from tracks where track_key = 'isrc:USABC1234567'", {});
 	CHECK(!hit.empty() && hit[0].value == "single|1440806041");
+	// filling ids at import never replaces one someone chose
+	CHECK(sl.setServiceId("isrc:USABC1234567", "apple", "999", true) == 0);
+	hit = db.query<StringModel>("select apple_id from tracks where track_key = 'isrc:USABC1234567'", {});
+	CHECK(!hit.empty() && hit[0].value == "1440806041");
+	CHECK(sl.setServiceId("isrc:GBXYZ0000001", "apple", "777", true) == 0); // was empty: filled
+	hit = db.query<StringModel>("select apple_id from tracks where track_key = 'isrc:GBXYZ0000001'", {});
+	CHECK(!hit.empty() && hit[0].value == "777");
+	CHECK(sl.setServiceId("isrc:GBXYZ0000001", "apple", "") == 0); // "" clears
+	CHECK(db.query<StringModel>("select coalesce(apple_id, 'null') from tracks where track_key = 'isrc:GBXYZ0000001'", {})[0].value == "null");
+	CHECK(sl.setServiceId("isrc:GBXYZ0000001", "tidal", "1") == 1);
 	CatalogTrack unknown = sp("x"); unknown.service = "tidal";
 	CHECK(sl.addSharedlistTracks({unknown}) == -1); // no column for it: refused
 

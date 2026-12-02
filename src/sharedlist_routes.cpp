@@ -307,7 +307,7 @@ void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 			matches.push_back(matchJson(saved, "saved", 1.0));
 		} else if (apple.configured()) {
 			auto found = candidates(apple, query, storefront);
-			if (!found.empty() && found[0].method == "isrc") ctx.sharedlist_->setAppleId(key, found[0].track.id);
+			if (!found.empty() && found[0].method == "isrc") ctx.sharedlist_->setServiceId(key, "apple", found[0].track.id);
 			for (auto& m : found) matches.push_back(matchJson(m.track, m.method, m.score));
 		}
 		crow::json::wvalue res;
@@ -330,7 +330,7 @@ void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 			return errorResponse(400, "malformed apple_id");
 		}
 		if (!ctx.sharedlist_->getTrackFacts(key)) return errorResponse(404, "unknown track");
-		if (ctx.sharedlist_->setAppleId(key, apple_id) != 0) return errorResponse(500, "could not save");
+		if (ctx.sharedlist_->setServiceId(key, "apple", apple_id) != 0) return errorResponse(500, "could not save");
 		crow::json::wvalue res;
 		res["status"] = "success";
 		return crow::response(200, res);
@@ -653,6 +653,18 @@ void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 			return crow::response(400, res);
 		}
 		ctx.sharedlist_->syncSharedlistTracks(tracks, sharedlist_id, ctx.user_id);
+
+		// the same recordings on every other service, so members on any service can play them.
+		// ISRC only: exact matches are facts worth storing; closest-guesses wait for a person.
+		for (MusicService* other : app.get_middleware<ScopedRequest>().services->all()) {
+			if (other == origin || !other->configured()) continue;
+			UserAuth other_auth = ctx.user_->auth(ctx.user_id, *other);
+			string region = other_auth.region.empty() ? other->defaultRegion() : other_auth.region;
+			auto found = matchOn(*other, tracks, region, 0);
+			for (size_t i = 0; i < tracks.size() && i < found.size(); i++) {
+				if (found[i]) ctx.sharedlist_->setServiceId(tracks[i].key(), other->name(), found[i]->track.id, true);
+			}
+		}
 
 		// best effort: cache name / cover / owner now so page loads never need the origin
 		if (auto meta = origin->playlist(auth, origin_id)) ctx.sharedlist_->saveSharedlistMeta(sharedlist_id, *meta);
