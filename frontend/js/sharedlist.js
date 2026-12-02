@@ -282,6 +282,11 @@ async function applePlay(ids) {
 		await music.play();
 	} catch (err) {
 		console.error('apple music playback failed', err);
+		if (isAppleAuthError(err)) {
+			await forgetAppleMusicSignIn();
+			title.textContent = "apple music's sign-in on this browser expired. tap the track again to sign in.";
+			return;
+		}
 		title.textContent = "apple music couldn't start playing";
 		const storefront = (currentUser?.services?.apple?.region || 'us').toLowerCase();
 		if (ids[0]) {
@@ -579,6 +584,7 @@ const appleAvailable = () => !!currentUser?.services?.apple?.available;
 // MusicKit JS + a short-lived developer token, loaded ahead of time: apple's sign-in is a popup,
 // and browsers only allow popups straight from a click, so the click mustn't wait on the network.
 let musicKitReady = null;
+let musicKitInstance = null; // set once configured, so a click can use it without waiting
 function prepareAppleMusic() {
 	if (musicKitReady) return musicKitReady;
 	musicKitReady = (async () => {
@@ -595,7 +601,8 @@ function prepareAppleMusic() {
 				document.head.appendChild(s);
 			});
 		}
-		return await MusicKit.configure({ developerToken: token, app: { name: 'sharedlist', build: '1.0.0' } });
+		musicKitInstance = await MusicKit.configure({ developerToken: token, app: { name: 'sharedlist', build: '1.0.0' } });
+		return musicKitInstance;
 	})();
 	musicKitReady.catch(() => { musicKitReady = null; }); // let a later attempt retry
 	return musicKitReady;
@@ -606,8 +613,12 @@ async function connectApple(hint) {
 	const say = text => { if (hint) hint.textContent = text; };
 	try {
 		say('opening apple music sign-in...');
-		const music = await prepareAppleMusic();
-		const musicUserToken = await music.authorize();
+		// no waiting before the popup when MusicKit is already set up: browsers only allow popups
+		// straight from a click
+		const music = musicKitInstance || await prepareAppleMusic();
+		// already approved in this browser: use it, no popup. otherwise apple's sign-in
+		const reused = !!(music.isAuthorized && music.musicUserToken);
+		const musicUserToken = reused ? music.musicUserToken : await music.authorize();
 		if (!musicUserToken) { say('apple music sign-in was cancelled.'); return false; }
 		const res = await fetch('/api/apple/link', {
 			method: 'POST',
@@ -615,16 +626,51 @@ async function connectApple(hint) {
 			body: JSON.stringify({ music_user_token: musicUserToken })
 		});
 		const data = await res.json().catch(() => ({}));
+		if (!res.ok && reused && res.status === 400) {
+			// the sign-in this browser had saved is one apple no longer accepts: drop it, so the next
+			// click is a fresh apple sign-in instead of the same rejected token again
+			await forgetAppleMusicSignIn();
+			say("the apple music sign-in saved in this browser had expired. it's been cleared: tap connect again to sign in fresh.");
+			return false;
+		}
 		if (!res.ok) { say(data.error || 'could not link apple music.'); return false; }
 		currentUser = await fetchMe();
 		say('apple music connected.');
 		return true;
 	} catch (err) {
 		console.error('apple music sign-in failed', err);
-		say('apple music sign-in failed or was cancelled.');
+		// say what apple said: "cancelled" alone hid every real failure
+		const detail = err?.errorCode || err?.message || err?.name || String(err || '');
+		if (isAppleAuthError(err)) {
+			await forgetAppleMusicSignIn();
+			say(`apple music didn't accept the saved sign-in (${detail}). it's been cleared: tap connect again to sign in fresh.`);
+		} else {
+			say(`apple music sign-in failed${detail ? ` (${detail})` : ''}. try again, or sign out and back in.`);
+		}
 		return false;
 	}
 }
+
+// MusicKit keeps its apple music sign-in in this browser, apart from our accounts: forget it
+// whenever our account changes, so the next person here can't inherit the last one's apple music
+async function forgetAppleMusicSignIn() {
+	try {
+		const music = musicKitInstance || (window.MusicKit && MusicKit.getInstance && MusicKit.getInstance());
+		if (music && music.isAuthorized) await music.unauthorize();
+	} catch (err) {
+		// apple can refuse the sign-out (webPlayerLogout 403) when the stored sign-in is already bad
+		console.error('could not clear apple music sign-in', err);
+	}
+	// MusicKit keeps its sign-in in this site's localStorage under "music.*" keys. clear them too,
+	// so a sign-in apple has stopped accepting can't stick around after a refused sign-out
+	try {
+		Object.keys(localStorage).filter(k => k.startsWith('music.')).forEach(k => localStorage.removeItem(k));
+	} catch (e) {}
+}
+
+// apple refused the stored sign-in (it expired or was revoked): MusicKit can't recover by itself
+const isAppleAuthError = err => /AUTHORIZATION_ERROR|unauthori[sz]ed|storefront country code/i.test(
+	`${err?.errorCode || ''} ${err?.message || ''} ${err?.name || ''}`);
 
 async function disconnectService(service, hint) {
 	if (!confirm(`disconnect ${SERVICE_NAMES[service]}? you can connect it again any time.`)) return false;
@@ -632,7 +678,7 @@ async function disconnectService(service, hint) {
 	if (res.status === 401) { handleUnauthorized(res); return false; }
 	if (!res.ok) { if (hint) hint.textContent = `could not disconnect ${SERVICE_NAMES[service]}.`; return false; }
 	if (service === 'spotify' && spotifyPlayer) { spotifyPlayer.disconnect(); spotifyPlayer = null; spotifyDeviceId = null; }
-	if (service === 'apple' && window.MusicKit) { try { await MusicKit.getInstance()?.unauthorize(); } catch (e) {} }
+	if (service === 'apple') await forgetAppleMusicSignIn();
 	currentUser = await fetchMe();
 	if (hint) hint.textContent = `${SERVICE_NAMES[service]} disconnected.`;
 	return true;
@@ -2032,6 +2078,8 @@ function route() {
 }
 
 async function afterSignIn() {
+	// a tab closed without signing out leaves the last person's apple music sign-in behind
+	await forgetAppleMusicSignIn();
 	currentUser = await fetchMe();
 	loadContent('success_modal', 'modal');
 	route();
@@ -2043,6 +2091,8 @@ async function signOut() {
 	if (spotifyPlayer) spotifyPlayer.disconnect();
 	spotifyPlayer = null;
 	spotifyDeviceId = null;
+	// ...and so does this browser's apple music sign-in
+	await forgetAppleMusicSignIn();
 	currentUser = null;
 	history.replaceState(null, '', location.pathname);
 	showWelcome();
