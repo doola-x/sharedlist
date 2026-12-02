@@ -51,6 +51,49 @@ static crow::response errorResponse(int code, const string& msg) {
 	return crow::response(code, err);
 }
 
+// activity rows -> one item per batch: who, when, which list, approved by whom, and its actions
+static vector<crow::json::wvalue> activityBatches(ScopedRequest::context& ctx, const vector<ActivityModel>& rows) {
+	vector<crow::json::wvalue> batches;
+	vector<crow::json::wvalue> actions;
+	long long current = -1;
+	crow::json::wvalue batch;
+	auto flush = [&]() {
+		if (current < 0) return;
+		batch["actions"] = crow::json::wvalue(std::move(actions));
+		batches.push_back(std::move(batch));
+		actions.clear(); // moved-from: clear() makes it a valid empty vector again
+		batch = crow::json::wvalue();
+	};
+	for (auto& row : rows) {
+		if (row.batch_id != current) {
+			flush();
+			current = row.batch_id;
+			batch["batch_id"] = row.batch_id;
+			batch["actor_id"] = row.actor_id;
+			batch["actor"] = row.actor;
+			batch["created_at"] = row.created_at;
+			batch["approved_by"] = row.approved_by;
+			batch["sharedlist_id"] = row.sharedlist_id;
+			batch["sharedlist_name"] = row.sharedlist_name;
+		}
+		auto a = Action::fromRecord(row.kind, row.payload);
+		if (!a) continue;
+		crow::json::wvalue j = crow::json::load(a->toJson());
+		j["kind"] = row.kind;
+		if (!a->track_id.empty()) {
+			if (auto t = ctx.sharedlist_->getTrack(a->track_id)) {
+				j["track"]["name"] = t->name;
+				j["track"]["artists"] = t->artists;
+				j["track"]["album"] = t->album;
+				j["track"]["image_url"] = t->image_url;
+			}
+		}
+		actions.push_back(std::move(j));
+	}
+	flush();
+	return batches;
+}
+
 void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 
 	// GET  ?since=<action id>&limit=  -> the log, oldest first
@@ -124,44 +167,23 @@ void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 			try { limit = max(1, min(stoi(raw), 200)); } catch (...) {}
 		}
 
-		vector<crow::json::wvalue> batches;
-		vector<crow::json::wvalue> actions;
-		long long current = -1;
-		crow::json::wvalue batch;
-		auto flush = [&]() {
-			if (current < 0) return;
-			batch["actions"] = crow::json::wvalue(std::move(actions));
-			batches.push_back(std::move(batch));
-			actions.clear(); // moved-from: clear() makes it a valid empty vector again
-			batch = crow::json::wvalue();
-		};
-		for (auto& row : ctx.sharedlist_->activity(sharedlist_id, limit)) {
-			if (row.batch_id != current) {
-				flush();
-				current = row.batch_id;
-				batch["batch_id"] = row.batch_id;
-				batch["actor_id"] = row.actor_id;
-				batch["actor"] = row.actor;
-				batch["created_at"] = row.created_at;
-				batch["approved_by"] = row.approved_by;
-			}
-			auto a = Action::fromRecord(row.kind, row.payload);
-			if (!a) continue;
-			crow::json::wvalue j = crow::json::load(a->toJson());
-			j["kind"] = row.kind;
-			if (!a->track_id.empty()) {
-				if (auto t = ctx.sharedlist_->getTrack(a->track_id)) {
-					j["track"]["name"] = t->name;
-					j["track"]["artists"] = t->artists;
-					j["track"]["album"] = t->album;
-					j["track"]["image_url"] = t->image_url;
-				}
-			}
-			actions.push_back(std::move(j));
-		}
-		flush();
+		vector<crow::json::wvalue> batches = activityBatches(ctx, ctx.sharedlist_->activity(sharedlist_id, limit));
 		crow::json::wvalue res;
 		res["items"] = crow::json::wvalue(std::move(batches));
+		return crow::response(200, res);
+	});
+
+	// the home page feed: recent changes people made across all of the user's sharedlists
+	CROW_ROUTE(app, "/activity").methods("GET"_method)
+	([&](const crow::request& req) {
+		auto& ctx = app.get_context<ScopedRequest>(req);
+		if (ctx.user_id < 0) return errorResponse(401, "not signed in");
+		int limit = 40;
+		if (auto raw = req.url_params.get("limit")) {
+			try { limit = max(1, min(stoi(raw), 200)); } catch (...) {}
+		}
+		crow::json::wvalue res;
+		res["items"] = crow::json::wvalue(activityBatches(ctx, ctx.sharedlist_->activityForUser(ctx.user_id, limit)));
 		return crow::response(200, res);
 	});
 

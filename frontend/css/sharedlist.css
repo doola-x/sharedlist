@@ -1111,12 +1111,6 @@ below 760px the two-column pages stack into one column.
 
 	/* forms + modals */
 	.signup { width: 90%; left: 5%; }
-	.success-modal, .error-modal, .hint-modal {
-		width: 90vw;
-		height: auto;
-		padding: 8px 0;
-		font-size: 12px;
-	}
 	.welcome-panel { width: 90%; }
 }
 
@@ -1327,3 +1321,126 @@ below 760px the two-column pages stack into one column.
 		padding: 10px 4px 4px;
 	}
 }
+
+/* search results play when clicked, like tracklist rows */
+.sidebar .user-panel ul.search_results li.search_result.playable { cursor: pointer; }
+.sidebar .user-panel ul.search_results li.search_result.playable:hover .result_name { color: slategray; }
+.sidebar .user-panel ul.search_results li.search_result.playing { outline: 2px solid lightblue; outline-offset: 2px; }
+
+/* toasts (success / error / hint): small, bottom-right, out of the way. they dismiss
+   themselves after a few seconds, and any click anywhere dismisses them. */
+.modal {
+	position: fixed;
+	right: 16px;
+	bottom: 16px;
+	z-index: 20;
+	width: auto;
+	max-width: min(340px, calc(100vw - 32px));
+	display: block;
+}
+.modal .success-modal,
+.modal .error-modal,
+.modal .hint-modal {
+	position: static;
+	top: auto;
+	width: auto;
+	height: auto;
+	padding: 10px 14px;
+	font-size: 10px;
+	line-height: 1.6;
+	text-align: left;
+	color: black;
+	background: #fdf5dd;
+	border: 2px solid black;
+	border-left-width: 8px;
+	border-radius: 2px;
+	box-shadow: 4px 4px 0 0 black;
+	cursor: pointer;
+	animation: toast-in 0.2s ease-out;
+}
+.modal .success-modal { border-left-color: limegreen; }
+.modal .error-modal { border-left-color: #ff073a; }
+.modal .hint-modal { border-left-color: slategray; }
+.modal .modal-content p { margin: 0; }
+@keyframes toast-in {
+	from { transform: translateY(12px); opacity: 0; }
+	to { transform: none; opacity: 1; }
+}
+
+/* spinners, for waits long enough to notice */
+.spinner {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 14px 12px;
+	font-family: "DotGothic16", sans-serif;
+	font-size: 13px;
+	color: slategray;
+}
+.spinner::before {
+	content: "";
+	flex: none;
+	width: 12px;
+	height: 12px;
+	border: 3px solid black;
+	border-right-color: transparent;
+	animation: spin 0.8s steps(8) infinite; /* stepped, to suit the pixel look */
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.add_panel_status .spinner { padding: 4px 0; font-size: 12px; }
+.tracklist-scroller > .spinner { background: white; border-bottom: 2px solid rgb(160 160 160); }
+
+.busy_overlay {
+	position: fixed;
+	inset: 0;
+	z-index: 30;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: rgba(253, 245, 221, 0.75);
+}
+.busy_overlay .spinner {
+	background: #fdf5dd;
+	border: 2px solid black;
+	box-shadow: 6px 6px 0 0 black;
+	padding: 18px 22px;
+	color: black;
+	max-width: 80vw;
+}
+
+/* home: recent activity across your sharedlists */
+.home_activity {
+	padding: 4px 14px 16px;
+	max-height: calc(100% - 150px);
+	overflow-y: auto;
+	scrollbar-width: thin;
+	scrollbar-color: black #fdf5dd;
+}
+.home_activity .panel_heading { margin: 18px 0 0; }
+.home_activity .activity_list { margin: 6px 0 0; }
+.main-panel .home_activity span { display: inline; padding: 0; } /* undo the generic .main-panel span */
+.home_activity li.activity { margin-top: 12px; }
+.home_activity li.empty {
+	font-family: "DotGothic16", sans-serif;
+	font-size: 13px;
+	color: slategray;
+	margin-top: 10px;
+	list-style: none;
+}
+.activity_list_link { color: black; }
+.activity_list_link:hover { color: slategray; }
+
+/* iOS zooms into any focused field under 16px, which is jarring. on phones and touch screens
+   every field is 16px, so tapping one never zooms (pinch-zoom still works). */
+@media (max-width: 760px), (hover: none) and (pointer: coarse) {
+	input, select, textarea { font-size: 16px !important; }
+	.signup form input { height: 40px; }
+	.search_input { padding: 8px; }
+}
+@media (max-width: 760px) {
+	.home_activity { max-height: none; overflow: visible; }
+}
+
+/* home: greeting, then service status, then activity, at every width */
+.home-panel { display: flex; flex-direction: column; }
+.home-panel #greeting { order: -1; }

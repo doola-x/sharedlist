@@ -235,20 +235,29 @@ int Sharedlist::findUserId(const string& username) const {
 	return rows.empty() ? -1 : static_cast<int>(rows[0].value);
 }
 
+// applied content changes made by people (not sync), newest batch first, in apply order within it
+static const string ACTIVITY_SELECT =
+	"select a.id, coalesce(a.batch_id, a.id), a.actor_id, coalesce(sp.display_name, u.username, ''), a.kind, a.payload,"
+	" coalesce(a.created_at, ''), coalesce(dsp.display_name, du.username, ''), a.sharedlist_id, coalesce(sl.name, '')"
+	" from sharedlist_actions a"
+	" join sharedlists sl on sl.id = a.sharedlist_id"
+	" left join users u on u.id = a.actor_id"
+	" left join spotify_profiles sp on sp.user_id = a.actor_id"
+	" left join sharedlist_suggestions s on s.sharedlist_id = a.sharedlist_id and s.batch_id = a.batch_id"
+	" left join users du on du.id = s.decided_by"
+	" left join spotify_profiles dsp on dsp.user_id = s.decided_by"
+	" where a.status = 'applied' and a.source = 'user'"
+	" and a.kind in ('add_track', 'remove_track', 'move_track', 'change_meta')";
+static const string ACTIVITY_ORDER = " order by coalesce(a.batch_id, a.id) desc, a.id limit ?";
+
 vector<ActivityModel> Sharedlist::activity(int sharedlist_id, int limit) const {
-	const string sql =
-		"select a.id, coalesce(a.batch_id, a.id), a.actor_id, coalesce(sp.display_name, u.username, ''), a.kind, a.payload,"
-		" coalesce(a.created_at, ''), coalesce(dsp.display_name, du.username, '')"
-		" from sharedlist_actions a"
-		" left join users u on u.id = a.actor_id"
-		" left join spotify_profiles sp on sp.user_id = a.actor_id"
-		" left join sharedlist_suggestions s on s.sharedlist_id = a.sharedlist_id and s.batch_id = a.batch_id"
-		" left join users du on du.id = s.decided_by"
-		" left join spotify_profiles dsp on dsp.user_id = s.decided_by"
-		" where a.sharedlist_id = ? and a.status = 'applied' and a.source = 'user'"
-		" and a.kind in ('add_track', 'remove_track', 'move_track', 'change_meta')"
-		" order by coalesce(a.batch_id, a.id) desc, a.id limit ?"; // newest batch first, in apply order within it
-	return db->query<ActivityModel>(sql, {sharedlist_id, limit});
+	return db->query<ActivityModel>(ACTIVITY_SELECT + " and a.sharedlist_id = ?" + ACTIVITY_ORDER, {sharedlist_id, limit});
+}
+
+vector<ActivityModel> Sharedlist::activityForUser(int user_id, int limit) const {
+	return db->query<ActivityModel>(ACTIVITY_SELECT
+		+ " and a.sharedlist_id in (select sharedlist_id from sharedlist_members where user_id = ?)" + ACTIVITY_ORDER,
+		{user_id, limit});
 }
 
 vector<ActionRecordModel> Sharedlist::history(int sharedlist_id, long long since_id, int limit) const {

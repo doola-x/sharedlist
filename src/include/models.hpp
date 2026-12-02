@@ -393,6 +393,8 @@ struct ActivityModel {
 	string payload;
 	string created_at;
 	string approved_by; // set when the batch came from an approved suggestion
+	int sharedlist_id = 0;
+	string sharedlist_name;
 
 	static ActivityModel fromRow(sqlite3_stmt* stmt) {
 		auto text = [&](int i) {
@@ -408,6 +410,8 @@ struct ActivityModel {
 		a.payload = text(5);
 		a.created_at = text(6);
 		a.approved_by = text(7);
+		a.sharedlist_id = sqlite3_column_int(stmt, 8);
+		a.sharedlist_name = text(9);
 		return a;
 	}
 };

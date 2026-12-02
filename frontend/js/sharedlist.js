@@ -8,6 +8,26 @@ let welcomeHtml = '';
 let spotifyPlayer = null;
 let spotifyDeviceId = null;
 
+// a small themed spinner with a label, for waits long enough to notice. a stopgap: the slow
+// paths (playlist import, spotify round trips) should get faster themselves.
+function spinner(text) {
+	const el = document.createElement('div');
+	el.className = 'spinner';
+	el.textContent = text;
+	return el;
+}
+
+// a full-page "working on it" layer, for actions that navigate when done
+function showBusy(text) {
+	hideBusy();
+	const layer = document.createElement('div');
+	layer.id = 'busy_overlay';
+	layer.className = 'busy_overlay';
+	layer.appendChild(spinner(text));
+	document.body.appendChild(layer);
+}
+function hideBusy() { document.getElementById('busy_overlay')?.remove(); }
+
 // spotify sends playlist names/descriptions with HTML entities ("&amp;"); decode to plain text.
 // DOMParser doesn't run scripts or load resources, and textContent keeps the result as text.
 function decodeEntities(str) {
@@ -601,10 +621,12 @@ async function runSearch(sharedlistId) {
 	const list = document.getElementById('search_results');
 	const q = input.value.trim();
 	if (!q) return;
-	hint.textContent = 'searching...';
+	hint.textContent = '';
 	list.innerHTML = '';
+	list.appendChild(spinner('searching...'));
 	try {
 		const res = await fetch(`/api/search?q=${encodeURIComponent(q)}&limit=15&sharedlist_id=${sharedlistId}`);
+		list.innerHTML = ''; // the spinner
 		if (res.status === 401) { handleUnauthorized(res); return; }
 		if (res.status === 409) { hint.textContent = 'connect spotify on the home page to search.'; return; }
 		if (!res.ok) { hint.textContent = 'search failed, try again.'; return; }
@@ -614,6 +636,7 @@ async function runSearch(sharedlistId) {
 		items.forEach(t => list.appendChild(renderSearchResult(sharedlistId, t)));
 	} catch (err) {
 		console.error('Error searching:', err);
+		list.innerHTML = '';
 		hint.textContent = 'search failed, try again.';
 	}
 }
@@ -650,7 +673,27 @@ function renderSearchResult(sharedlistId, t) {
 		btn.addEventListener('click', () => appleAvailable() ? openAddPanel(sharedlistId, t, btn) : addTrack(sharedlistId, t, btn));
 	}
 	li.appendChild(btn);
+
+	// clicking the result itself (not add / links) plays it, the same as a tracklist row
+	if (t.spotify_id) {
+		li.classList.add('playable');
+		li.title = 'play';
+		li.addEventListener('click', e => {
+			if (e.target.closest('button, a')) return;
+			playSearchResult(t, li);
+		});
+	}
 	return li;
+}
+
+function playSearchResult(t, li) {
+	document.querySelectorAll('.search_result.playing').forEach(r => r.classList.remove('playing'));
+	li.classList.add('playing');
+	// it isn't a row of the list, so nothing in the table is "current"
+	document.querySelectorAll('.tracklist tbody .row-selected').forEach(r => r.classList.remove('row-selected'));
+	const art = document.getElementById('art');
+	if (art && t.image_url) { art.src = t.image_url; art.hidden = false; }
+	renderMediaPlayer(t.spotify_id, t.name, t.artists, t.album, [t.spotify_id]);
 }
 
 async function submitActions(sharedlistId, actions) {
@@ -719,7 +762,8 @@ async function openAddPanel(sharedlistId, track, btn) {
 	document.getElementById('add_panel_title').textContent = `${verb} "${track.name}" \u00b7 ${track.artists}`;
 	confirmBtn.textContent = verb;
 	confirmBtn.disabled = false;
-	status.textContent = 'finding it on apple music...';
+	status.textContent = '';
+	status.appendChild(spinner('finding it on apple music...'));
 	list.innerHTML = '';
 	panel.hidden = false;
 	panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); // phones: the panel is above the search box
@@ -876,36 +920,76 @@ async function loadActivity(sharedlistId) {
 		const batches = (await res.json()).items || [];
 		list.innerHTML = '';
 		hint.textContent = batches.length ? '' : 'no changes yet.';
-		const me = currentUser ? currentUser.id : -1;
-		batches.forEach(b => {
-			const li = document.createElement('li');
-			li.className = 'activity';
-			const head = document.createElement('div');
-			head.className = 'suggestion_head';
-			head.textContent = b.actor_id === me ? 'you' : b.actor;
-			const when = document.createElement('span');
-			when.className = 'suggestion_when';
-			when.textContent = b.created_at ? b.created_at.split(' ')[0] : '';
-			head.appendChild(when);
-			li.appendChild(head);
-			(b.actions || []).forEach(a => {
-				const line = document.createElement('div');
-				line.className = 'suggestion_action';
-				line.textContent = describeAction(a);
-				li.appendChild(line);
-			});
-			if (b.approved_by) {
-				const by = document.createElement('div');
-				by.className = 'activity_approved';
-				by.textContent = `suggested, approved by ${b.approved_by}`;
-				li.appendChild(by);
-			}
-			list.appendChild(li);
-		});
+		batches.forEach(b => list.appendChild(activityCard(b, false)));
 	} catch (err) {
 		console.error('Error fetching activity:', err);
 		hint.textContent = 'could not load recent changes';
 	}
+}
+
+// one batch of changes: who, when, what. withList adds which sharedlist (the home feed spans all)
+function activityCard(b, withList) {
+	const me = currentUser ? currentUser.id : -1;
+	const li = document.createElement('li');
+	li.className = 'activity';
+	const head = document.createElement('div');
+	head.className = 'suggestion_head';
+	const who = document.createElement('span');
+	who.textContent = b.actor_id === me ? 'you' : b.actor;
+	if (withList) {
+		who.append(' \u00b7 ');
+		const link = document.createElement('a');
+		link.href = `#/sharedlist/${b.sharedlist_id}`;
+		link.className = 'activity_list_link';
+		link.textContent = decodeEntities(b.sharedlist_name) || 'untitled sharedlist';
+		who.appendChild(link);
+	}
+	const when = document.createElement('span');
+	when.className = 'suggestion_when';
+	when.textContent = b.created_at ? b.created_at.split(' ')[0] : '';
+	head.append(who, when);
+	li.appendChild(head);
+	(b.actions || []).forEach(a => {
+		const line = document.createElement('div');
+		line.className = 'suggestion_action';
+		line.textContent = describeAction(a);
+		li.appendChild(line);
+	});
+	if (b.approved_by) {
+		const by = document.createElement('div');
+		by.className = 'activity_approved';
+		by.textContent = `suggested, approved by ${b.approved_by}`;
+		li.appendChild(by);
+	}
+	return li;
+}
+
+// home: recent changes across all of your sharedlists
+async function loadHomeActivity() {
+	const list = document.getElementById('home_activity');
+	if (!list) return;
+	list.innerHTML = '';
+	list.appendChild(spinner('loading recent activity...'));
+	try {
+		const res = await fetch('/api/activity?limit=40', { cache: 'no-store' });
+		if (res.status === 401) { handleUnauthorized(res); return; }
+		const batches = res.ok ? ((await res.json()).items || []) : null;
+		list.innerHTML = '';
+		if (!batches) { list.appendChild(emptyNote('could not load recent activity.')); return; }
+		if (!batches.length) { list.appendChild(emptyNote('you have no recent activity.')); return; }
+		batches.forEach(b => list.appendChild(activityCard(b, true)));
+	} catch (err) {
+		console.error('Error fetching home activity:', err);
+		list.innerHTML = '';
+		list.appendChild(emptyNote('could not load recent activity.'));
+	}
+}
+
+function emptyNote(text) {
+	const li = document.createElement('li');
+	li.className = 'empty';
+	li.textContent = text;
+	return li;
 }
 
 async function decideSuggestion(sharedlistId, suggestionId, decision) {
@@ -1186,8 +1270,12 @@ function loadContent(page, box) {
 			document.getElementById('app-content').innerHTML = html;
 		}
 		else if (box == "modal") {
-			document.getElementById('modal-content').innerHTML = html;
-			document.getElementById('modal-content').removeAttribute('style');
+			const toast = document.getElementById('modal-content');
+			toast.innerHTML = html;
+			toast.removeAttribute('style');
+			// out of the way by default: they leave on their own (any click also dismisses)
+			clearTimeout(toastTimer);
+			toastTimer = setTimeout(hideModal, page === 'success_modal' ? 3000 : 6000);
 		}
 	    })
 	    .catch(error => {
@@ -1213,6 +1301,7 @@ function fetchPlaylists() {
 }
 
 function makeSharedlist(type, id) {
+	showBusy('making your sharedlist... big playlists take a little while');
 	return new Promise((resolve, reject) => {
 		const body = {
 			origin_type: type,
@@ -1231,10 +1320,13 @@ function makeSharedlist(type, id) {
 		})
 		.then(data => {
 			if (data.status !== 'success') throw new Error('could not create sharedlist');
+			hideBusy();
 			navigate(`#/sharedlist/${data.sharedlist_id}`);
 			resolve(data);
 		})
 		.catch(err => {
+			hideBusy();
+			loadContent('error_modal', 'modal');
 			reject(err);
 		});
 	});
@@ -1338,6 +1430,8 @@ function loadSharedlist(sharedlistId) {
 		}
 
 		
+		const loadingTracks = spinner('loading tracks...');
+		tcontainer.prepend(loadingTracks);
 		let result = await fetchBatch(0);
 		if (result === false) {
 			const max = 5;
@@ -1349,11 +1443,14 @@ function loadSharedlist(sharedlistId) {
 				sleep_ms *= 2;
 			}
 		}
+		loadingTracks.remove();
 		if (result === true) loadMoreIfNeeded(); // a tall window may already show the bottom
 	});
 }
 
-async function renderMediaPlayer(originId, trackTitle, trackArtist, trackAlbum) {
+// queue: spotify ids to hand a remote device. defaults to the selected tracklist row and the
+// rows after it; search results pass just themselves.
+async function renderMediaPlayer(originId, trackTitle, trackArtist, trackAlbum, queue = null) {
 	const title = document.getElementById("selected");
 	title.textContent = `${trackTitle} - ${trackArtist}`;
 
@@ -1362,7 +1459,7 @@ async function renderMediaPlayer(originId, trackTitle, trackArtist, trackAlbum) 
 		document.getElementById('meta_artist').textContent = trackArtist;
 		document.getElementById('meta_album').textContent = trackAlbum;
 		const row = document.querySelector('.tracklist tbody .row-selected');
-		await remotePlay(row ? queueFromRow(row) : [originId]);
+		await remotePlay(queue || (row ? queueFromRow(row) : [originId]));
 		return;
 	}
 
@@ -1431,7 +1528,9 @@ function signUp(username, password) {
 	});
 }
 
+let toastTimer = null;
 function hideModal() {
+	clearTimeout(toastTimer);
 	document.getElementById('modal-content').style.display = 'none';
 }
 
@@ -1477,12 +1576,21 @@ function spawnSignUpIn(page) {
 }
 
 function loadAuthd() {
-	loadContent('home_auth', 'app');
-	activeTimers.push(setTimeout(() => loadContent('hint_sharedlist_modal', 'modal'), 8000));
+	loadContent('home_auth', 'app').then(() => {
+		const images = document.getElementById('lists-images');
+		if (images && !images.children.length) images.appendChild(spinner('loading your playlists...'));
+	});
+	if (!localStorage.getItem('hint_sharedlist_seen')) {
+		activeTimers.push(setTimeout(() => {
+			localStorage.setItem('hint_sharedlist_seen', '1');
+			loadContent('hint_sharedlist_modal', 'modal');
+		}, 8000));
+	}
 	fetchPlaylists()
 		.then(data => {
 			const lists = document.getElementById('lists');
 			const images = document.getElementById('lists-images');
+			images.querySelector('.spinner')?.remove();
 			lists.style.overflowY = "scroll"
 			images.style.overflowY = "scroll";
 			data.items.forEach(row => {
@@ -1598,6 +1706,7 @@ function route() {
 			if (page === 'home') {
 				renderHomeServices();
 				loadMySharedlists();
+				loadHomeActivity();
 			}
 			if (page === 'settings') loadSettings();
 		});
@@ -1623,6 +1732,12 @@ async function signOut() {
 
 document.addEventListener('DOMContentLoaded', async function() {
 	welcomeHtml = document.getElementById('app-content').innerHTML;
+	// any click anywhere (nav included) dismisses a toast. capture phase, so it runs even when
+	// the click's own handler stops it; a toast shown *by* this click arrives later and stays.
+	document.addEventListener('click', () => {
+		const toast = document.getElementById('modal-content');
+		if (toast && toast.style.display !== 'none' && toast.innerHTML.trim()) hideModal();
+	}, true);
 	if (!webPlaybackSupported) document.body.classList.add('no-web-playback');
 
 	document.querySelectorAll('.topnav a[data-page]').forEach(link => {

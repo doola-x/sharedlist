@@ -78,6 +78,8 @@ public:
 	vector<ActionRecordModel> history(int sharedlist_id, long long since_id, int limit) const;
 	// applied content changes made by people (not sync), newest first, with who approved them
 	vector<ActivityModel> activity(int sharedlist_id, int limit) const;
+	// the same, across every sharedlist the user belongs to (the home page feed)
+	vector<ActivityModel> activityForUser(int user_id, int limit) const;
 private:
 	// apply() minus the up-front membership lookup: role is whatever authorizes this batch
 	ApplyResult applyAs(int sharedlist_id, int actor_id, string role, vector<Action> actions,

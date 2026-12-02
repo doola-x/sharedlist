@@ -132,6 +132,13 @@ int main(int argc, char** argv) {
 		CHECK(feed[1].kind == "move_track" && feed[1].actor_id == ALICE && feed[1].approved_by.empty());
 		CHECK(feed[2].kind == "add_track" && feed[2].actor_id == BOB && feed[2].approved_by == "alice");
 	}
+	// the home feed: the same rows across every list the user belongs to, tagged with the list
+	auto home = sl.activityForUser(ALICE, 100);
+	CHECK(home.size() == 3 && !home.empty() && home[0].sharedlist_id == id);
+	CHECK(sl.activityForUser(BOB, 100).size() == 3);  // members see it too
+	CHECK(sl.activityForUser(CAROL, 100).empty());    // not a member: nothing
+	CHECK(sl.activityForUser(ALICE, 2).size() == 2);  // limit applies
+
 	auto synced = db.query<IntModel>("select count(*) from sharedlist_actions where sharedlist_id = ? and source = 'sync'", {id});
 	CHECK(!synced.empty() && synced[0].value == 3); // the initial t1,t2,t3 import
 
