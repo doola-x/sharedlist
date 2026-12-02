@@ -501,25 +501,6 @@ function renderSearchResult(sharedlistId, t) {
 	sub.className = 'result_sub';
 	sub.textContent = [t.artists, t.album].filter(Boolean).join(' · ');
 	text.append(name, sub);
-	// best match found on each other service: "isrc" is the same recording, "fuzzy" the closest
-	(t.matches || []).forEach(m => {
-		const match = document.createElement('div');
-		match.className = 'result_match';
-		const service = SERVICE_NAMES[m.service] || m.service;
-		match.append(m.method === 'isrc' ? `on ${service}: ` : `closest on ${service}: `);
-		const label = `${m.name} · ${m.artists}`;
-		if (m.url) {
-			const a = document.createElement('a');
-			a.href = m.url;
-			a.target = '_blank';
-			a.rel = 'noopener';
-			a.textContent = label;
-			match.appendChild(a);
-		} else {
-			match.append(label);
-		}
-		text.appendChild(match);
-	});
 	li.appendChild(text);
 
 	const btn = document.createElement('button');
@@ -533,6 +514,41 @@ function renderSearchResult(sharedlistId, t) {
 	}
 	li.appendChild(btn);
 	return li;
+}
+
+// best match on the other services for one track, looked up only once it's added (matching
+// costs round trips, so search doesn't do it). "isrc" = same recording, "fuzzy" = closest.
+async function showMatches(trackKey, container) {
+	if (!container) return;
+	const pending = document.createElement('div');
+	pending.className = 'result_match';
+	pending.textContent = 'checking apple music...';
+	container.appendChild(pending);
+	let matches = [];
+	try {
+		const res = await fetch('/api/tracks/match', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ track_key: trackKey })
+		});
+		if (res.ok) matches = (await res.json()).matches || [];
+	} catch (err) {
+		console.error('Error matching track:', err);
+	}
+	pending.remove();
+	matches.forEach(m => {
+		const line = document.createElement('div');
+		line.className = 'result_match';
+		const service = SERVICE_NAMES[m.service] || m.service;
+		line.append(m.method === 'isrc' ? `on ${service}: ` : `closest on ${service}: `);
+		const a = document.createElement('a');
+		a.href = m.url;
+		a.target = '_blank';
+		a.rel = 'noopener';
+		a.textContent = m.name ? `${m.name} · ${m.artists}` : 'open \u2197';
+		line.appendChild(a);
+		container.appendChild(line);
+	});
 }
 
 async function submitActions(sharedlistId, actions) {
@@ -552,10 +568,12 @@ async function addTrack(sharedlistId, track, btn) {
 	try {
 		const r = await submitActions(sharedlistId, [{ kind: 'add_track', track_id: track.id }]);
 		if (!r) return;
+		const resultText = btn.closest('li')?.querySelector('.result_text');
 		if (r.status === 202) {
 			btn.textContent = 'suggested';
 			hint.textContent = `suggested "${track.name}". the owner will approve or reject it under changes.`;
 			loadSuggestions(sharedlistId);
+			showMatches(track.id, resultText);
 			return;
 		}
 		const result = (r.data.results || [])[0];
@@ -565,6 +583,7 @@ async function addTrack(sharedlistId, track, btn) {
 			if (reloadTracklist) reloadTracklist();
 			loadActivity(sharedlistId);
 			loadSharedlistInfo(sharedlistId);
+			showMatches(track.id, resultText);
 			return;
 		}
 		btn.disabled = false;

@@ -669,3 +669,11 @@ string Sharedlist::userCountry(int user_id) const {
 int Sharedlist::setAppleId(const string& track_key, const string& apple_id) const {
 	return db->prepareStatement("update tracks set apple_id = ? where track_key = ?", {apple_id, track_key});
 }
+
+optional<TrackFactsModel> Sharedlist::getTrackFacts(const string& track_key) const {
+	auto rows = db->query<TrackFactsModel>(
+		"select coalesce(isrc, ''), coalesce(name, ''), coalesce(artists, ''), coalesce(duration_ms, 0),"
+		" coalesce(apple_id, '') from tracks where track_key = ?", {track_key});
+	if (rows.empty()) return nullopt;
+	return rows[0];
+}

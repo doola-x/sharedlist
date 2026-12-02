@@ -74,6 +74,7 @@ public:
 	// the user's country from their spotify profile, "" if unknown (picks the apple storefront)
 	string userCountry(int user_id) const;
 	int setAppleId(const string& track_key, const string& apple_id) const;
+	optional<TrackFactsModel> getTrackFacts(const string& track_key) const;
 	vector<ActionRecordModel> history(int sharedlist_id, long long since_id, int limit) const;
 	// applied content changes made by people (not sync), newest first, with who approved them
 	vector<ActivityModel> activity(int sharedlist_id, int limit) const;

@@ -171,6 +171,29 @@ struct SharedlistMetaModel {
 	}
 };
 
+// what cross-service matching needs about a stored track
+struct TrackFactsModel {
+	string isrc;
+	string name;
+	string artists;
+	long long duration_ms = 0;
+	string apple_id;
+
+	static TrackFactsModel fromRow(sqlite3_stmt* stmt) {
+		auto text = [&](int i) {
+			const unsigned char* t = sqlite3_column_text(stmt, i);
+			return t ? string(reinterpret_cast<const char*>(t)) : string();
+		};
+		TrackFactsModel f;
+		f.isrc = text(0);
+		f.name = text(1);
+		f.artists = text(2);
+		f.duration_ms = sqlite3_column_int64(stmt, 3);
+		f.apple_id = text(4);
+		return f;
+	}
+};
+
 struct TrackModel {
 	int id;
 	string spotify_id;
