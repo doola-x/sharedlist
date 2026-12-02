@@ -646,45 +646,11 @@ function renderSearchResult(sharedlistId, t) {
 		btn.disabled = true;
 	} else {
 		btn.textContent = currentRole === 'owner' ? 'add' : 'suggest';
-		btn.addEventListener('click', () => addTrack(sharedlistId, t, btn));
+		// with apple music set up, choose its version first; otherwise add straight away
+		btn.addEventListener('click', () => appleAvailable() ? openAddPanel(sharedlistId, t, btn) : addTrack(sharedlistId, t, btn));
 	}
 	li.appendChild(btn);
 	return li;
-}
-
-// best match on the other services for one track, looked up only once it's added (matching
-// costs round trips, so search doesn't do it). "isrc" = same recording, "fuzzy" = closest.
-async function showMatches(trackKey, container) {
-	if (!container) return;
-	const pending = document.createElement('div');
-	pending.className = 'result_match';
-	pending.textContent = 'checking apple music...';
-	container.appendChild(pending);
-	let matches = [];
-	try {
-		const res = await fetch('/api/tracks/match', {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/json' },
-			body: JSON.stringify({ track_key: trackKey })
-		});
-		if (res.ok) matches = (await res.json()).matches || [];
-	} catch (err) {
-		console.error('Error matching track:', err);
-	}
-	pending.remove();
-	matches.forEach(m => {
-		const line = document.createElement('div');
-		line.className = 'result_match';
-		const service = SERVICE_NAMES[m.service] || m.service;
-		line.append(m.method === 'isrc' ? `on ${service}: ` : `closest on ${service}: `);
-		const a = document.createElement('a');
-		a.href = m.url;
-		a.target = '_blank';
-		a.rel = 'noopener';
-		a.textContent = m.name ? `${m.name} · ${m.artists}` : 'open \u2197';
-		line.appendChild(a);
-		container.appendChild(line);
-	});
 }
 
 async function submitActions(sharedlistId, actions) {
@@ -698,19 +664,18 @@ async function submitActions(sharedlistId, actions) {
 	return { status: res.status, data };
 }
 
+// returns 'added', 'suggested', or null when it didn't go through
 async function addTrack(sharedlistId, track, btn) {
 	const hint = document.getElementById('search_hint');
 	btn.disabled = true;
 	try {
 		const r = await submitActions(sharedlistId, [{ kind: 'add_track', track_id: track.id }]);
-		if (!r) return;
-		const resultText = btn.closest('li')?.querySelector('.result_text');
+		if (!r) return null;
 		if (r.status === 202) {
 			btn.textContent = 'suggested';
 			hint.textContent = `suggested "${track.name}". the owner will approve or reject it under changes.`;
 			loadSuggestions(sharedlistId);
-			showMatches(track.id, resultText);
-			return;
+			return 'suggested';
 		}
 		const result = (r.data.results || [])[0];
 		if (r.status === 200 && result && result.status === 'applied') {
@@ -719,8 +684,7 @@ async function addTrack(sharedlistId, track, btn) {
 			if (reloadTracklist) reloadTracklist();
 			loadActivity(sharedlistId);
 			loadSharedlistInfo(sharedlistId);
-			showMatches(track.id, resultText);
-			return;
+			return 'added';
 		}
 		btn.disabled = false;
 		hint.textContent = (result && result.reason) || r.data.error || 'could not add that track.';
@@ -729,6 +693,108 @@ async function addTrack(sharedlistId, track, btn) {
 		btn.disabled = false;
 		hint.textContent = 'could not add that track.';
 	}
+	return null;
+}
+
+// --- add panel: pick the apple music version before adding ---
+// sits in the player beside the art and track details. lists the closest match (selected) plus
+// up to two alternatives and "none of these"; confirming adds/suggests the track and saves the
+// chosen version. we can grow this later (more services, previews, ...).
+let addPanelRequest = 0; // ignore answers for a panel that's since been replaced
+
+function closeAddPanel() {
+	addPanelRequest++;
+	const panel = document.getElementById('add_panel');
+	if (panel) panel.hidden = true;
+}
+
+async function openAddPanel(sharedlistId, track, btn) {
+	const panel = document.getElementById('add_panel');
+	if (!panel) return addTrack(sharedlistId, track, btn);
+	const request = ++addPanelRequest;
+	const verb = currentRole === 'owner' ? 'add' : 'suggest';
+	const status = document.getElementById('add_panel_status');
+	const list = document.getElementById('add_choices');
+	const confirmBtn = document.getElementById('add_confirm');
+	document.getElementById('add_panel_title').textContent = `${verb} "${track.name}" \u00b7 ${track.artists}`;
+	confirmBtn.textContent = verb;
+	confirmBtn.disabled = false;
+	status.textContent = 'finding it on apple music...';
+	list.innerHTML = '';
+	panel.hidden = false;
+	panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); // phones: the panel is above the search box
+
+	const choice = (value, labelText, tag, url, checked) => {
+		const li = document.createElement('li');
+		const label = document.createElement('label');
+		const radio = document.createElement('input');
+		radio.type = 'radio';
+		radio.name = 'apple_choice';
+		radio.value = value;
+		radio.checked = checked;
+		const text = document.createElement('span');
+		text.className = 'choice_text';
+		text.textContent = labelText;
+		label.append(radio, text);
+		if (tag) {
+			const t = document.createElement('span');
+			t.className = 'choice_tag';
+			t.textContent = tag;
+			label.appendChild(t);
+		}
+		li.appendChild(label);
+		if (url) {
+			const a = document.createElement('a');
+			a.href = url;
+			a.target = '_blank';
+			a.rel = 'noopener';
+			a.className = 'choice_link';
+			a.title = 'listen on apple music';
+			a.textContent = '\u2197';
+			li.appendChild(a);
+		}
+		list.appendChild(li);
+	};
+
+	let matches = [];
+	try {
+		const res = await fetch('/api/tracks/match', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ track_key: track.id })
+		});
+		if (res.ok) matches = (await res.json()).matches || [];
+	} catch (err) {
+		console.error('Error matching track:', err);
+	}
+	if (request !== addPanelRequest) return; // another add was opened meanwhile
+
+	const TAGS = { saved: 'saved', isrc: 'same recording', fuzzy: 'closest' };
+	status.textContent = matches.length ? '' : 'not found on apple music. you can still add it.';
+	matches.forEach((m, i) => {
+		const label = [m.name, m.artists].filter(Boolean).join(' \u00b7 ') + (m.album ? ` (${m.album})` : '');
+		const tag = i === 0 ? TAGS[m.method] : (m.method === 'isrc' ? 'same recording' : 'alternative');
+		choice(m.id, label, tag, m.url, i === 0);
+	});
+	choice('', 'none of these', '', '', matches.length === 0);
+
+	confirmBtn.onclick = async () => {
+		confirmBtn.disabled = true;
+		const picked = list.querySelector('input[name="apple_choice"]:checked')?.value ?? '';
+		const outcome = await addTrack(sharedlistId, track, btn);
+		if (!outcome) { confirmBtn.disabled = false; return; }
+		// the version a person confirmed (or "none") replaces whatever the server guessed
+		await fetch('/api/tracks/apple_id', {
+			method: 'PUT',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({ track_key: track.id, apple_id: picked })
+		}).catch(err => console.error('Error saving apple version:', err));
+		const pickedMatch = matches.find(m => m.id === picked);
+		const hint = document.getElementById('search_hint');
+		if (hint) hint.textContent += pickedMatch ? ` apple music: ${pickedMatch.name || 'linked'}.` : ' no apple music version.';
+		closeAddPanel();
+	};
+	document.getElementById('add_cancel').onclick = closeAddPanel;
 }
 
 // --- changes: pending suggestions ---

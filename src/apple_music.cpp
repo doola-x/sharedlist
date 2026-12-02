@@ -394,3 +394,34 @@ vector<optional<TrackMatch>> AppleMusic::match(const vector<MatchQuery>& queries
 	}
 	return out;
 }
+
+vector<TrackMatch> AppleMusic::candidates(const MatchQuery& q, const string& storefront, const HttpGet& get, size_t limit) {
+	vector<TrackMatch> out;
+	set<string> seen;
+	auto byScore = [&](vector<AppleSong> songs) {
+		vector<pair<double, AppleSong>> scored;
+		for (auto& s : songs) scored.push_back({similarity(q, s), std::move(s)});
+		stable_sort(scored.begin(), scored.end(), [](auto& a, auto& b) { return a.first > b.first; });
+		return scored;
+	};
+
+	string isrc = q.isrc;
+	for (auto& c : isrc) c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
+	if (!isrc.empty()) {
+		for (auto& [score, s] : byScore(parseSongs(get(isrcLookupUrl(storefront, {isrc}))))) {
+			if (out.size() >= limit) break;
+			if (s.isrc == isrc && seen.insert(s.id).second) out.push_back({s, "isrc", 1.0});
+		}
+	}
+	if (out.size() < limit && !q.name.empty()) {
+		string primary = q.artists.substr(0, q.artists.find(','));
+		for (auto& [score, s] : byScore(parseSearch(get(searchUrl(storefront, q.name + " " + primary, 8))))) {
+			if (out.size() >= limit) break;
+			if (score < ALTERNATIVE_THRESHOLD || !seen.insert(s.id).second) continue;
+			// a search hit carrying our ISRC is the same recording, whatever the score says
+			bool same = !isrc.empty() && s.isrc == isrc;
+			out.push_back({s, same ? "isrc" : "fuzzy", same ? 1.0 : score});
+		}
+	}
+	return out;
+}

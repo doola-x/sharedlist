@@ -227,11 +227,26 @@ void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 		return crow::response(200, res);
 	});
 
-	// best match for one stored track on other services (apple music for now), looked up when
-	// a track is added rather than for every search result: matching costs round trips.
-	// POST {"track_key"} -> {"matches": [{service, id, name, artists, album, url, image_url, method, score}]}
-	// method "isrc" = same recording (its apple id is stored), "fuzzy" = closest by title/artist/
-	// duration (not stored). a track whose apple id is already known is answered without calling apple.
+	static auto matchJson = [](const AppleSong& song, const string& method, double score) {
+		crow::json::wvalue j;
+		j["service"] = "apple";
+		j["id"] = song.id;
+		j["name"] = song.name;
+		j["artists"] = song.artists;
+		j["album"] = song.album;
+		j["url"] = song.url;
+		j["image_url"] = song.image_url;
+		j["method"] = method;
+		j["score"] = score;
+		return j;
+	};
+
+	// apple music options for one stored track, best first, for the add panel to choose from.
+	// looked up when a track is being added rather than for every search result (matching costs
+	// round trips). POST {"track_key"} -> {"matches": [{service, id, name, artists, album, url,
+	// image_url, method, score}]} with method "saved" (a version someone already confirmed),
+	// "isrc" (same recording) or "fuzzy" (closest by title/artist/duration). a same-recording
+	// best match is stored right away; anything else waits for a person to confirm it.
 	CROW_ROUTE(app, "/tracks/match").methods("POST"_method)
 	([&](const crow::request& req) {
 		auto& ctx = app.get_context<ScopedRequest>(req);
@@ -249,43 +264,46 @@ void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 
 		vector<crow::json::wvalue> matches;
 		if (!facts->apple_id.empty()) {
-			crow::json::wvalue j;
-			j["service"] = "apple";
-			j["id"] = facts->apple_id;
-			// stored ids are same-recording matches, so our own title/artist describe it
-			j["name"] = facts->name;
-			j["artists"] = facts->artists;
-			j["url"] = "https://music.apple.com/" + storefront + "/song/" + facts->apple_id;
-			j["method"] = "isrc";
-			j["score"] = 1.0;
-			j["cached"] = true;
-			matches.push_back(std::move(j));
+			// already settled: our own title/artist describe it
+			AppleSong saved;
+			saved.id = facts->apple_id;
+			saved.name = facts->name;
+			saved.artists = facts->artists;
+			saved.url = "https://music.apple.com/" + storefront + "/song/" + facts->apple_id;
+			matches.push_back(matchJson(saved, "saved", 1.0));
 		} else if (apple.configured()) {
 			string dev_token = apple.developerToken();
 			if (!dev_token.empty()) {
 				auto& http = *app.get_middleware<ScopedRequest>().http;
-				auto found = AppleMusic::match({{facts->isrc, facts->name, facts->artists, facts->duration_ms}},
-					storefront, [&](const string& url) { return http.request(url, "GET", "", "", "", dev_token); }, 1);
-				if (!found.empty() && found[0]) {
-					const auto& m = *found[0];
-					// only same-recording matches are facts worth keeping; fuzzy ones are suggestions
-					if (m.method == "isrc") ctx.sharedlist_->setAppleId(key, m.song.id);
-					crow::json::wvalue j;
-					j["service"] = "apple";
-					j["id"] = m.song.id;
-					j["name"] = m.song.name;
-					j["artists"] = m.song.artists;
-					j["album"] = m.song.album;
-					j["url"] = m.song.url;
-					j["image_url"] = m.song.image_url;
-					j["method"] = m.method;
-					j["score"] = m.score;
-					matches.push_back(std::move(j));
-				}
+				auto found = AppleMusic::candidates({facts->isrc, facts->name, facts->artists, facts->duration_ms},
+					storefront, [&](const string& url) { return http.request(url, "GET", "", "", "", dev_token); });
+				if (!found.empty() && found[0].method == "isrc") ctx.sharedlist_->setAppleId(key, found[0].song.id);
+				for (auto& m : found) matches.push_back(matchJson(m.song, m.method, m.score));
 			}
 		}
 		crow::json::wvalue res;
 		res["matches"] = crow::json::wvalue(std::move(matches));
+		return crow::response(200, res);
+	});
+
+	// the apple music version a person picked in the add panel. PUT {"track_key", "apple_id"};
+	// an empty apple_id means "none of these" and clears it.
+	CROW_ROUTE(app, "/tracks/apple_id").methods("PUT"_method)
+	([&](const crow::request& req) {
+		auto& ctx = app.get_context<ScopedRequest>(req);
+		if (ctx.user_id < 0) return errorResponse(401, "not signed in");
+		auto body = crow::json::load(req.body);
+		string key = body ? jsonString(body, "track_key") : "";
+		string apple_id = body ? jsonString(body, "apple_id") : "";
+		if (key.empty()) return errorResponse(400, "missing track_key");
+		// apple catalog ids are numeric
+		if (apple_id.size() > 20 || apple_id.find_first_not_of("0123456789") != string::npos) {
+			return errorResponse(400, "malformed apple_id");
+		}
+		if (!ctx.sharedlist_->getTrackFacts(key)) return errorResponse(404, "unknown track");
+		if (ctx.sharedlist_->setAppleId(key, apple_id) != 0) return errorResponse(500, "could not save");
+		crow::json::wvalue res;
+		res["status"] = "success";
 		return crow::response(200, res);
 	});
 

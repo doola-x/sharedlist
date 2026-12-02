@@ -205,6 +205,43 @@ int main() {
 		CHECK(lookups == 2 && searches == 2);
 	}
 
+	// --- candidates for the add panel: same recording first, then the closest search results ---
+	{
+		vector<string> requested;
+		auto fake = [&](const string& url) -> string {
+			requested.push_back(url);
+			if (url.find("/songs?filter%5Bisrc%5D=") != string::npos) return SONGS_BY_ISRC;
+			if (url.find("/search?") != string::npos && url.find("Midnight") != string::npos) return SEARCH_RESULTS;
+			return R"json({"results":{}})json";
+		};
+		// ISRC with two releases: both offered, the studio cut first; song B (another ISRC) isn't
+		auto c = AppleMusic::candidates({"gbum71029604", "Bohemian Rhapsody - Remastered 2011", "Queen", 354320}, "us", fake);
+		CHECK(c.size() == 2);
+		if (c.size() == 2) {
+			CHECK(c[0].song.id == "900000001" && c[0].method == "isrc" && c[1].song.id == "900000002" && c[1].method == "isrc");
+		}
+		CHECK(requested.size() == 2); // the lookup, then a search for alternatives
+
+		// limit met by the ISRC lookup alone: no search
+		requested.clear();
+		c = AppleMusic::candidates({"GBUM71029604", "Bohemian Rhapsody", "Queen", 354320}, "us", fake, 1);
+		CHECK(c.size() == 1 && requested.size() == 1);
+
+		// no ISRC: closest search results, best first, remix offered as an alternative
+		requested.clear();
+		c = AppleMusic::candidates({"", "Midnight City", "M83", 243960}, "us", fake);
+		CHECK(c.size() == 2 && requested.size() == 1);
+		if (c.size() == 2) {
+			CHECK(c[0].song.id == "900000010" && c[0].method == "fuzzy" && c[0].score > c[1].score);
+			CHECK(c[1].song.id == "900000011");
+		}
+		// weak matches are left out entirely
+		c = AppleMusic::candidates({"", "Midnight City", "Somebody Else Entirely", 30000}, "us", fake);
+		for (auto& m : c) CHECK(m.score >= AppleMusic::ALTERNATIVE_THRESHOLD);
+		// nothing to go on: nothing offered
+		CHECK(AppleMusic::candidates({"", "", "", 0}, "us", fake).empty());
+	}
+
 	// --- live: only when the server's APPLE_MUSIC_* variables are set ---
 	if (auto config = AppleMusic::configFromEnv()) {
 		AppleMusic apple(config);

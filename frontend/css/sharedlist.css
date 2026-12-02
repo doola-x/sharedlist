@@ -1232,7 +1232,98 @@ below 760px the two-column pages stack into one column.
 .spotify_linked a + a { margin-left: 4px; }
 .home_hint { margin: 4px 14px 0; }
 
+/* add panel: choose the apple music version before adding, beside the art + track details */
+.version_panel {
+	margin-left: auto;
+	width: min(440px, 52%);
+	max-height: 100%;
+	overflow-y: auto;
+	box-sizing: border-box;
+	align-self: stretch;
+	border-left: 2px solid black;
+	padding: 6px 4px 6px 14px;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.version_panel[hidden] { display: none; }
+.add_panel_title {
+	font-family: "Press Start 2P", system-ui;
+	font-size: 10px;
+	line-height: 1.5;
+	overflow-wrap: anywhere;
+}
+.add_panel_sub,
+.add_panel_status {
+	font-family: "DotGothic16", sans-serif;
+	font-size: 12px;
+	color: slategray;
+}
+.add_choices { list-style: none; margin: 0; padding: 0; }
+.add_choices li {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	padding: 6px 4px;
+	border-bottom: 1px solid #d8cfb4;
+}
+.add_choices label {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+	flex: 1;
+	min-width: 0;
+	cursor: pointer;
+}
+.add_choices input[type="radio"] { accent-color: black; margin: 0; }
+.choice_text {
+	font-family: "Press Start 2P", system-ui;
+	font-size: 9px;
+	line-height: 1.5;
+	overflow-wrap: anywhere;
+	flex: 1;
+	min-width: 0;
+}
+.choice_tag {
+	font-family: "DotGothic16", sans-serif;
+	font-size: 11px;
+	color: white;
+	background: slategray;
+	padding: 0 5px;
+	border-radius: 2px;
+	white-space: nowrap;
+}
+.choice_link { color: black; text-decoration: none; font-size: 14px; }
+.add_panel_buttons { display: flex; gap: 8px; margin-top: 4px; }
+.add_panel_buttons button {
+	font-family: "Press Start 2P", system-ui;
+	font-size: 9px;
+	background: transparent;
+	border: 2px solid black;
+	border-radius: 2px;
+	padding: 6px 10px;
+	cursor: pointer;
+}
+.add_panel_buttons button:first-child { background: black; color: white; }
+.add_panel_buttons button:disabled { opacity: 0.5; cursor: default; }
+
 /* touch screens keep :hover after a tap, which left controller buttons grey */
 @media (hover: none) {
 	.controller button:hover { background-color: transparent; }
+}
+
+/* phones: the add panel stacks under the art, and keeps the player open even with no track.
+   (after the add panel's base rules so these win) */
+@media (max-width: 760px) {
+	.player:has(.version_panel:not([hidden])) { display: flex; height: auto; flex-wrap: wrap; }
+	.version_panel {
+		flex: 1 1 100%;
+		width: auto;
+		max-height: none;
+		margin-left: 0;
+		border-left: none;
+		border-top: 2px solid black;
+		padding: 10px 4px 4px;
+	}
 }

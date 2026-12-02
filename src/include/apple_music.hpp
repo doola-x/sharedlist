@@ -86,6 +86,13 @@ public:
 	static double similarity(const MatchQuery& query, const AppleSong& song);
 	static constexpr double FUZZY_THRESHOLD = 0.8;
 
+	// options for one track, best first, for a person to choose from: releases of the same
+	// recording (ISRC) first, then the closest catalog search results. at most `limit`; search
+	// results below ALTERNATIVE_THRESHOLD are left out. two requests at most.
+	static vector<TrackMatch> candidates(const MatchQuery& query, const string& storefront,
+		const HttpGet& get, size_t limit = 3);
+	static constexpr double ALTERNATIVE_THRESHOLD = 0.5;
+
 	// best apple match per query, in order. ISRCs are looked up in batches of 25; queries the
 	// lookup can't answer fall back to a catalog search, at most fuzzy_budget of them.
 	static vector<optional<TrackMatch>> match(const vector<MatchQuery>& queries, const string& storefront,

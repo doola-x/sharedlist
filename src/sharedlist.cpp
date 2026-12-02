@@ -667,7 +667,8 @@ string Sharedlist::userCountry(int user_id) const {
 }
 
 int Sharedlist::setAppleId(const string& track_key, const string& apple_id) const {
-	return db->prepareStatement("update tracks set apple_id = ? where track_key = ?", {apple_id, track_key});
+	DbValue id = apple_id.empty() ? DbValue(nullptr) : DbValue(apple_id);
+	return db->prepareStatement("update tracks set apple_id = ? where track_key = ?", {id, track_key});
 }
 
 optional<TrackFactsModel> Sharedlist::getTrackFacts(const string& track_key) const {
