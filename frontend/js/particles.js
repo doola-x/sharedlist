@@ -7,6 +7,7 @@
 	const TRAIL = 9;          // history points per tail
 	const SWARM_RADIUS = 240; // cursor influence
 	const NEIGHBOUR = 60;     // flocking range
+	const WAKE_RADIUS = 220;  // how far the flying mascot pulls particles along
 	const MAX_SPEED = 20;
 	const REDUCED = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -97,6 +98,17 @@
 				ay += (avy / n - p.vy) * 0.05 * swarmed;
 				ax += (cx / n - p.x) * 0.002 * swarmed;
 				ay += (cy / n - p.y) * 0.002 * swarmed;
+			}
+		}
+
+		// the mascot flying past (mascot.js): fall in alongside, then drift back to the streak
+		const wake = window.mascotWake;
+		if (wake && !REDUCED) {
+			const dx = wake.x - p.x, dy = wake.y - p.y;
+			const near = 1 - Math.hypot(dx, dy) / WAKE_RADIUS;
+			if (near > 0) {
+				ax += (wake.vx - p.vx) * 0.07 * near + dx * 0.0012 * near;
+				ay += (wake.vy - p.vy) * 0.07 * near + dy * 0.0012 * near;
 			}
 		}
 

@@ -986,6 +986,9 @@ below 760px the two-column pages stack into one column.
 	/* profiles isn't built yet (it shows an error page); keep room for settings + sign out */
 	.topnav a[data-page="profiles"] { display: none; }
 
+	/* on a sharedlist the mascot sits at the end of the nav: make room, so he isn't over a link */
+	body:has(#art) .topnav a { font-size: 10px; padding: 14px 5px; }
+
 	/* stack sidebar + main panel */
 	.app-content {
 		flex-direction: column;
