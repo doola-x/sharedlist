@@ -378,7 +378,7 @@
 		else if (fl > 0.5) { pose.armR.t = 2.95 + wave; pose.armL.t = 0.25 - wave; }
 		else if (air) pose.armL.t = pose.armR.t = 1.15 + fall * 0.95;
 		else if (state === 'windup') pose.armL.t = pose.armR.t = 0.95;
-		else pose.armL.t = pose.armR.t = 0.42 + Math.sin(clock * 1.7) * 0.05;
+		else pose.armL.t = pose.armR.t = 0.42 + Math.sin(clock * 1.7) * 0.05 * (1 - pose.groove.x);
 		pose.tuck.t = air ? 1 - Math.abs(fall) : 0;
 		pose.kick.t = air ? clamp(-vel.x / 90, -5, 5) : 0;
 		pose.nod.t = air ? fall * -1.5 : state === 'windup' ? 1.5 : 0;
@@ -433,12 +433,13 @@
 	// --- the rig: pose -> a list of glyphs {ch, x, y, rot, sx, sy, a} in screen space ---
 	function rig() {
 		const p = pose, s = p.scale.x, sit = clamp(p.sit.x, 0, 1), flying = clamp(p.fly.x, 0, 1);
-		const g = p.groove.x, ph = beat * 2 * Math.PI;
-		const dip = k => g * Math.pow(0.5 + 0.5 * Math.cos(ph - k), 2);
-		const sway = Math.sin(ph / 2);
+		// listening is all in the head: the chin dips one way on the beat and comes back. the
+		// rest of him keeps still
+		const g = p.groove.x;
+		const nod = g * Math.pow(0.5 + 0.5 * Math.cos(beat * 2 * Math.PI), 2);
 		const crouch = clamp(p.crouch.x, -0.45, 1.25) * (1 - sit * 0.75);
 		const breath = Math.sin(clock * 1.9) * 0.35;
-		const hipY = mix(-10.5 + crouch * 6.2, -1.5, sit) + dip(0.5) * 1.1;
+		const hipY = mix(-10.5 + crouch * 6.2, -1.5, sit);
 		const neckY = hipY - 14 + crouch * 1.6 - breath;
 
 		// body space -> screen: lean about his middle (about the seat when sitting)
@@ -466,24 +467,24 @@
 
 		for (const side of [-1, 1]) {
 			const flutter = flying * Math.sin(clock * 10 + side * 1.2) * 2.2;
-			const swing = sit * (Math.sin(clock * 1.6 + side * 0.9) * 1.1 * (1 - g) + sway * side * 1.8 * g);
+			const swing = sit * Math.sin(clock * 1.6 + side * 0.9) * 1.1 * (1 - g);
 			const fx = side * mix(5.5, 3.5, flying) + p.kick.x + flutter + swing;
 			const fy = mix(mix(0, hipY + 10.5, flying), hipY + 10.3 + swing * side * 0.4, sit) - clamp(p.tuck.x, 0, 1.2) * 4.5;
 			limb(side * 3.4, hipY, fx, fy, 11.4, side);
 		}
 		for (const side of [-1, 1]) {
-			const a = (side < 0 ? p.armL : p.armR).x + g * (0.14 + 0.2 * sway * side);
+			const a = (side < 0 ? p.armL : p.armR).x;
 			const sx = side * 8.5, sy = neckY + 3.5;
 			limb(sx, sy, sx + side * Math.sin(a) * 9.6, sy + Math.cos(a) * 9.6, 10.6, side);
 		}
 		put('[', -5, hipY - 7); put(':', 0, hipY - 7, 0, 1, 0.8); put(']', 5, hipY - 7);
 
 		// head: turns and dips about the neck
-		const ha = sway * 0.15 * g + clamp(-p.tilt.v * 0.03, -0.25, 0.25) - flying * 0.3;
-		const hc = Math.cos(ha), hs = Math.sin(ha), drop = p.nod.x + dip(0) * 3.4;
+		const ha = nod * 0.1 + clamp(-p.tilt.v * 0.03, -0.25, 0.25) - flying * 0.3;
+		const hc = Math.cos(ha), hs = Math.sin(ha), drop = p.nod.x + nod * 1.6;
 		const head = (ch, x, y, rot = 0, sx = 1, sy = 1, al = 1) =>
 			put(ch, x * hc - y * hs, neckY + drop + x * hs + y * hc, rot + ha, sx, sy, al);
-		const HY = -8, lx = p.lookX.x * 2, ly = p.lookY.x * 1.4;
+		const HY = -8, lx = p.lookX.x * 2, ly = p.lookY.x * 1.4 + nod * 1.1;
 		for (const [ch, x, y, r] of [['.', -15, -7.5, 0], ['-', -9, -11.5, -0.42], ['-', 0, -13.2, 0], ['-', 9, -11.5, 0.42], ['.', 15, -7.5, 0]]) head(ch, x, HY + y, r);
 		head('d', -20.5, HY); head('b', 20.5, HY);
 		head('(', -13.5, HY); head(')', 13.5, HY);
