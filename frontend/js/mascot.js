@@ -1,19 +1,23 @@
 // the ascii mascot: a little guy with headphones and a scarf.
-//   home / welcome / sign-in: hops between the boxes there, and now and then takes off and flies
-//                             a lap with the background particles
+//   home / welcome / sign-in: stands on one of the boxes there and paces a little, back and forth
 //   sharedlist:               sits on the player controls above the volume slider (on phones, which
 //                             have no slider, on the title bar) and bops along while music plays.
 //                             turning the volume up knocks him off; he flies back
-//   anywhere else:            flies off, and comes back when there's somewhere to be
+//   anywhere else:            flies off, and comes back when there's somewhere to be. nearby
+//                             background particles follow him in the air
 //
 // he's a rig, not a text block: every glyph is a sprite drawn at sub-pixel positions, posed by
-// springs, so nothing snaps to a character grid. hops are ballistic arcs, flights join up with
-// matching position and velocity, and the scarf is a small rope simulation.
+// springs, so nothing snaps to a character grid. steps are timed by distance walked, so a
+// planted foot never slides, flights join up with matching position and velocity, and
+// the scarf is a small rope simulation.
 (function () {
 	const REDUCED = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+	const SIZE = 0.85;           // scales all of him
 	const PACE = 0.6;            // his clock against real time: scales every move, nod and blink
 	const GRAVITY = 1500;        // px/s^2
 	const CRUISE = 300;          // px/s in flight
+	const WALK = 34;             // px/s on foot
+	const STEP = 3.6;            // how far a foot reaches ahead of him, px
 	const PERCHES = '#services_connect, #services_connect button, #services_linked, '
 		+ '.welcome-panel, .login-signup button, .signup input, .signup button';
 	const TEXT = '#greeting, #services_connect, #services_linked, #home_hint, .welcome-panel, .login-signup, .signup';
@@ -91,26 +95,25 @@
 		nod: spring(0, 2.6, 0.5),     // head lags the body
 		armL: spring(0.35, 2.6, 0.55),
 		armR: spring(0.35, 2.6, 0.55),
-		tuck: spring(0, 3, 0.7),      // knees up in the air
-		kick: spring(0, 2.4, 0.5),    // feet trail sideways movement
-		scale: spring(1, 1.6, 1),
+		walk: spring(0, 2.2, 1),      // how much his legs are walking
+		scale: spring(SIZE, 1.6, 1),
 		groove: spring(0, 0.8, 1),    // how much he's feeling the music
 		bpm: spring(104, 0.5, 1),
 	};
 
 	// --- where he is ---
 	const pos = { x: -90, y: 300 }, vel = { x: 0, y: 0 };
-	let state = 'away';   // away | rest | windup | hop | glide | fly | fall
+	let state = 'away';   // away | rest | walk | glide | fly | fall
 	let t = 0;            // seconds in this state
 	let wait = 0;         // how long to rest
-	let hopsLeft = 3;     // until the next flight
+	let walked = 0;       // distance on foot, which drives his steps
 	let spot = null;      // what he's standing on (or heading for)
-	let move = null;      // the current hop or glide
+	let move = null;      // the current walk, glide or fall
 	let flight = null;
 	let clock = 0, beat = 0;
 	let eyes = 'o', nextBlink = 2, blink = -1;
 	const mouse = { x: 0, y: 0, seen: -99 };
-	const puffs = [];
+	const puffs = [];       // dust and flight trail
 	const enter = s => { state = s; t = 0; };
 
 	const visible = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
@@ -151,7 +154,9 @@
 		return out;
 	}
 
-	// somewhere new to stand: on top of a box, not over anyone's text, preferably not far
+	const covers = (text, x, y) => text.some(b => b.right > x - 24 && b.left < x + 24 && b.bottom > y - 48 && b.top < y - 1);
+
+	// somewhere to stand: on top of a box, not over anyone's text, preferably close
 	function pickSpot() {
 		const els = [...document.querySelectorAll(PERCHES)].filter(visible);
 		if (!els.length) return null;
@@ -163,12 +168,26 @@
 			const inset = Math.min(16, r.width / 2);
 			const x = rand(r.left + inset, r.right - inset);
 			if (x < 30 || x > w - 30 || r.top < 20 || r.top > h) continue;
-			const dist = Math.hypot(x - pos.x, r.top - pos.y);
-			const covers = text.some(b => b.right > x - 24 && b.left < x + 24 && b.bottom > r.top - 48 && b.top < r.top - 1);
-			const score = (covers ? 2000 : 0) + (dist < 50 ? 1000 : 0) + Math.abs(dist - 170) + rand(0, 220);
+			const score = (covers(text, x, r.top) ? 2000 : 0) + Math.hypot(x - pos.x, r.top - pos.y) + rand(0, 400);
 			if (score < bestScore) { bestScore = score; best = { el, f: (x - r.left) / r.width }; }
 		}
 		return best && spotPoint(best);
+	}
+
+	// a few steps back or forth around where he landed, to clear room (if where he is is clear)
+	function pickStroll() {
+		const r = spot.el.getBoundingClientRect(), text = textRects();
+		spot.home ??= spot.f;
+		const home = r.left + spot.home * r.width, crowded = covers(text, pos.x, r.top);
+		let best = null, bestScore = -Infinity;
+		for (let i = 0; i < 16; i++) {
+			const x = clamp(home + rand(-42, 42), Math.max(r.left + 12, 30), Math.min(r.right - 12, w - 30));
+			const far = Math.abs(x - pos.x);
+			if (far < 12 || (!crowded && covers(text, x, r.top))) continue;
+			const score = Math.min(far, 45) + rand(0, 25);
+			if (score > bestScore) { bestScore = score; best = x - r.left; }
+		}
+		return best;
 	}
 
 	// what this page wants of him. pages swap their markup while loading, so "nothing here" has
@@ -191,23 +210,13 @@
 		move = { x: pos.x, y: pos.y, vx: vel.x, vy: vel.y, time: clamp(d / 330, 0.85, 1.9) };
 		enter('glide');
 	}
-	function startHop() {
-		const d = Math.abs(spot.x - pos.x);
-		const apex = Math.min(pos.y, spot.y) - rand(30, 46) - d * 0.1;
-		const up = Math.sqrt(2 * (pos.y - apex) / GRAVITY), down = Math.sqrt(2 * (spot.y - apex) / GRAVITY);
-		move = { x: pos.x, y: pos.y, vx: (spot.x - pos.x) / (up + down), vy: -GRAVITY * up, time: up + down, tx: spot.x, ty: spot.y };
-		pose.crouch.t = -0.25;
-		enter('hop');
-	}
-	function startFlight() {
-		vel.x = 150; vel.y = -clamp(120 + pos.y, 200, 400); // less of a leap near the top of the screen
-		flight = { heading: Math.atan2(vel.y, vel.x), speed: Math.hypot(vel.x, vel.y), turn: 0, stage: 'climb', since: 0 };
-		puff(8);
+	function leave() {
+		flight = { heading: -0.6, speed: 40, turn: 0, since: 0 };
 		enter('fly');
 	}
 	function comeIn() { // from beyond the left edge, the way the particles do
 		pos.x = -90; pos.y = rand(h * 0.35, h * 0.75);
-		flight = { heading: -0.2, speed: CRUISE, turn: 0, stage: 'arrive', since: 0 };
+		flight = { heading: -0.2, speed: CRUISE, turn: 0, since: 0 };
 		vel.x = Math.cos(-0.2) * CRUISE; vel.y = Math.sin(-0.2) * CRUISE;
 		pose.tilt.x = pose.tilt.t = tiltFor(-0.2); pose.tilt.v = 0;
 		pose.fly.x = 1;
@@ -242,23 +251,7 @@
 	function fly(dt) {
 		const f = flight;
 		f.since += dt;
-		// level off around the middle of the screen, where the particles are, then drift up like they do
-		const level = f.stage === 'climb' ? clamp((h * 0.42 - pos.y) / 220, -0.6, 0.75) : pos.y < 130 ? 0.1 : -0.2;
-		let turn = clamp((level + Math.sin(clock * 2.1) * 0.14 - f.heading) * 3.5, -3.6, 3.6);
-		if (f.stage === 'climb' && f.since > 1.3) {
-			f.stage = 'loop'; f.since = 0;
-			f.dir = pos.y < h * 0.45 ? 1 : -1; // loop whichever way there's room
-			f.from = f.heading;
-		}
-		if (f.stage === 'loop') {
-			turn = 5.2 * f.dir;
-			if ((f.heading - f.from) * f.dir > 2 * Math.PI - 0.5) {
-				// a full turn looks the same as none: unwind it, so he doesn't spin back later
-				f.heading -= 2 * Math.PI * f.dir;
-				pose.tilt.x -= 2 * Math.PI * f.dir;
-				f.stage = 'cruise'; f.since = 0;
-			}
-		}
+		const turn = clamp((-0.2 + Math.sin(clock * 2.1) * 0.14 - f.heading) * 3.5, -3.6, 3.6);
 		f.turn += (turn - f.turn) * (1 - Math.exp(-7 * dt));
 		f.speed += (CRUISE - f.speed) * (1 - Math.exp(-2 * dt));
 		f.heading += f.turn * dt;
@@ -272,12 +265,10 @@
 			puffs.push({ x: pos.x - vel.x * 0.07, y: pos.y - 20 - vel.y * 0.07 + rand(-7, 7), vx: vel.x * 0.25, vy: vel.y * 0.25, age: 0, life: rand(0.5, 0.9), ch: '*.+'[Math.floor(rand(0, 3))] });
 		}
 
-		if (f.stage === 'arrive') {
-			if (mode === 'none') f.stage = 'cruise';
-			else if (f.since > 0.45) { const to = mode === 'sit' ? seatSpot() : pickSpot(); if (to) startGlide(to); }
-		} else if (mode === 'sit') {
-			if (f.stage !== 'loop') startGlide(seatSpot());
-		} else if (pos.x > w + 90 || pos.y < -90 || pos.y > h + 120) {
+		if (mode !== 'none' && f.since > 0.45) {
+			const to = mode === 'sit' ? seatSpot() : pickSpot();
+			if (to) startGlide(to);
+		} else if (pos.x > w + 90 || pos.y < -90) {
 			enter('away');
 			wait = rand(0.2, 0.7);
 		}
@@ -291,7 +282,17 @@
 		}
 		if (spot && state !== 'fly') spotPoint(spot);
 
-		if (state === 'rest' || state === 'windup') {
+		if (state === 'walk') {
+			const r = spot.el.getBoundingClientRect(), left = move.to - spot.f * r.width, dir = Math.sign(left);
+			// ease off from a stand, and slow down into the stop
+			move.speed += (Math.min(WALK, Math.abs(left) * 4 + 3) - move.speed) * (1 - Math.exp(-6 * dt));
+			const dx = Math.min(move.speed * dt, Math.abs(left)) * dir;
+			spot.f += dx / r.width; pos.x += dx; spotPoint(spot);
+			walked += Math.abs(dx);
+			move.left = Math.abs(left);
+			if (move.left < 0.3 || mode !== 'roam' || !spot.el.isConnected || !visible(spot.el)) { wait = rand(1.2, 3.2); enter('rest'); }
+		}
+		if (state === 'rest' || state === 'walk') {
 			// layout jumps (content loading in above him) are eased into, not teleported
 			const k = Math.abs(spot.x - pos.x) + Math.abs(spot.y - pos.y) > 4 ? 1 - Math.exp(-11 * dt) : 1 - Math.exp(-40 * dt);
 			pos.x += (spot.x - pos.x) * k; pos.y += (spot.y - pos.y) * k;
@@ -300,30 +301,15 @@
 		if (state === 'rest') {
 			pose.crouch.t = 0;
 			if (mode === 'sit') { if (!seated()) startGlide(seatSpot()); return; }
-			const homeless = !spot.el.isConnected || !visible(spot.el);
-			if (mode === 'none' || (t > wait && !spot.sit && hopsLeft <= 0)) { move = { then: 'fly' }; enter('windup'); return; }
-			if (t > wait || spot.sit || homeless) {
+			if (mode === 'none') { leave(); return; }
+			if (spot.sit || !spot.el.isConnected || !visible(spot.el)) { // his box is gone: drift over to another
 				const next = pickSpot();
-				if (!next) { wait = t + 0.5; return; }
-				// a long way off (or down from the title bar): fly there
-				if (spot.sit || Math.hypot(next.x - pos.x, next.y - pos.y) > 480) { vel.x = 0; vel.y = -220; startGlide(next); return; }
-				move = { then: 'hop', next };
-				enter('windup');
+				if (next) { vel.x = 0; vel.y = -90; startGlide(next); }
+			} else if (t > wait) {
+				const to = pickStroll();
+				if (to === null) wait = t + rand(1, 2);
+				else { move = { to, speed: 0, dir: Math.sign(to - spot.f * spot.el.getBoundingClientRect().width), left: 99 }; enter('walk'); }
 			}
-		} else if (state === 'windup') {
-			pose.crouch.t = 1;
-			if (t > 0.27) {
-				if (move.then === 'fly') { hopsLeft = Math.floor(rand(3, 6)); startFlight(); pose.crouch.t = -0.2; }
-				else { hopsLeft--; spot = move.next; spotPoint(spot); startHop(); }
-			}
-		} else if (state === 'hop') {
-			const m = move, s = Math.min(t, m.time), u = s / m.time;
-			const e = u * u * (3 - 2 * u); // if the landing spot moved since take-off, bend toward it
-			pos.x = m.x + m.vx * s + (spot.x - m.tx) * e;
-			pos.y = m.y + m.vy * s + GRAVITY * s * s / 2 + (spot.y - m.ty) * e;
-			vel.x = m.vx; vel.y = m.vy + GRAVITY * s;
-			if (t > 0.12) pose.crouch.t = 0;
-			if (u >= 1) land(vel.y);
 		} else if (state === 'glide') {
 			const m = move, T = m.time, u = Math.min(t / T, 1), u2 = u * u, u3 = u2 * u;
 			const a = 2 * u3 - 3 * u2 + 1, b = (u3 - 2 * u2 + u) * T, c = 3 * u2 - 2 * u3, d = (u3 - u2) * T;
@@ -350,7 +336,7 @@
 	let song = null;
 	function listen() {
 		const playing = typeof playbackPaused !== 'undefined' && playbackPaused === false;
-		pose.groove.t = playing && (state === 'rest' || state === 'windup') ? 1 : 0;
+		pose.groove.t = playing && state === 'rest' ? 1 : 0;
 		const title = document.getElementById('meta_title')?.textContent || '';
 		if (title && title !== song) {
 			song = title;
@@ -362,7 +348,7 @@
 	}
 
 	function aim(playing) {
-		const air = state === 'hop', sitting = spot && spot.sit;
+		const walking = state === 'walk', sitting = spot && spot.sit;
 		const settle = state === 'glide' ? 1 - smooth(0.5, 0.95, t / move.time) : 0;
 		const fl = state === 'fly' ? 1 : settle;
 		const falling = state === 'fall';
@@ -370,30 +356,25 @@
 		// still in his sitting pose as he falls: standing up would lift him first
 		pose.sit.t = state === 'fall' || sitting && (state === 'rest' || (state === 'glide' && t / move.time > 0.6)) ? 1 : 0;
 		if (state === 'glide') pose.tilt.t = clamp(vel.x / 380, -0.95, 0.95) * settle;
-		else if (air) pose.tilt.t = clamp(vel.x / 1100, -0.28, 0.28) * (vel.y < 0 ? 1 : -0.4);
-		else if (state === 'windup') pose.tilt.t = move.next ? clamp((move.next.x - pos.x) / 900, -0.14, 0.14) : 0.1;
+		else if (walking) pose.tilt.t = move.dir * 0.05;
 		else if (state === 'rest') pose.tilt.t = 0;
 
-		const fall = air ? clamp(vel.y / 450, -1, 1) : 0;
 		const wave = Math.sin(clock * 9) * 0.1;
 		if (falling) { pose.armL.t = 1.9 + Math.sin(clock * 12) * 0.5; pose.armR.t = 1.9 + Math.cos(clock * 12) * 0.5; }
 		else if (fl > 0.5) { pose.armR.t = 2.95 + wave; pose.armL.t = 0.25 - wave; }
-		else if (air) pose.armL.t = pose.armR.t = 1.15 + fall * 0.95;
-		else if (state === 'windup') pose.armL.t = pose.armR.t = 0.95;
 		else pose.armL.t = pose.armR.t = 0.42 + Math.sin(clock * 1.7) * 0.05 * (1 - pose.groove.x);
-		pose.tuck.t = air ? 1 - Math.abs(fall) : 0;
-		pose.kick.t = air ? clamp(-vel.x / 90, -5, 5) : 0;
-		pose.nod.t = air ? fall * -1.5 : state === 'windup' ? 1.5 : 0;
+		pose.walk.t = walking && move.left > 5 ? 1 : 0;
+		pose.nod.t = 0;
 
 		// eyes: where he's going, else the cursor if it moved lately, else a slow look around
 		let lx = Math.sin(clock * 0.45) * 0.7, ly = 0;
-		if (air || fl > 0.5) { lx = clamp(vel.x / 150, -1, 1); ly = clamp(vel.y / 400, -1, 1); }
-		else if (state === 'windup' && move.next) lx = clamp((move.next.x - pos.x) / 80, -1, 1);
+		if (fl > 0.5) { lx = clamp(vel.x / 150, -1, 1); ly = clamp(vel.y / 400, -1, 1); }
+		else if (walking) lx = move.dir;
 		else if (clock - mouse.seen < 2.5) { lx = clamp((mouse.x - pos.x) / 160, -1, 1); ly = clamp((mouse.y - pos.y + 30) / 160, -1, 1); }
 		pose.lookX.t = lx; pose.lookY.t = ly;
 
-		if (sitting) pose.scale.t = spot.el === nav ? clamp((nav.getBoundingClientRect().height - 5) / 41, 0.7, 1.25) : 1.25;
-		else pose.scale.t = 1;
+		if (sitting) pose.scale.t = spot.el === nav ? clamp((nav.getBoundingClientRect().height - 5) / 41, 0.7, 1.25) * SIZE : 1.25 * SIZE;
+		else pose.scale.t = SIZE;
 
 		// blinks squash the eyes shut; the expression only changes while they're closed
 		const want = playing && pose.groove.x > 0.3 ? '^' : 'o';
@@ -441,7 +422,9 @@
 		const nod = g * Math.pow(0.5 + 0.5 * Math.cos(beat * 2 * Math.PI), 2);
 		const crouch = clamp(p.crouch.x, -0.45, 1.25) * (1 - sit * 0.75);
 		const breath = Math.sin(clock * 1.9) * 0.35;
-		const hipY = mix(-10.5 + crouch * 6.2, -1.5, sit);
+		// walking: a planted foot moves back exactly as fast as he moves forward, then swings ahead
+		const stride = p.walk.x, cycle = walked / (STEP * 4 * SIZE), facing = move && move.dir || 1;
+		const hipY = mix(-10.5 + crouch * 6.2, -1.5, sit) + stride * 0.45 * Math.cos(cycle * 4 * Math.PI);
 		const neckY = hipY - 14 + crouch * 1.6 - breath;
 
 		// body space -> screen: lean about his middle (about the seat when sitting)
@@ -470,12 +453,15 @@
 		for (const side of [-1, 1]) {
 			const flutter = flying * Math.sin(clock * 10 + side * 1.2) * 2.2;
 			const swing = sit * Math.sin(clock * 1.6 + side * 0.9) * 1.1 * (1 - g);
-			const fx = side * mix(5.5, 3.5, flying) + p.kick.x + flutter + swing;
-			const fy = mix(mix(0, hipY + 10.5, flying), hipY + 10.3 + swing * side * 0.4, sit) - clamp(p.tuck.x, 0, 1.2) * 4.5;
+			const q = (cycle + (side > 0 ? 0.5 : 0)) % 1, sw = (q - 0.5) * 2;
+			const reach = q < 0.5 ? STEP * (1 - 4 * q) : STEP * (2 * sw * sw * (3 - 2 * sw) - 1);
+			const lift = q < 0.5 ? 0 : Math.sin(sw * Math.PI) * 2.6;
+			const fx = side * mix(mix(5.5, 2.2, stride), 3.5, flying) + stride * reach * facing + flutter + swing;
+			const fy = mix(mix(0, hipY + 10.5, flying), hipY + 10.3 + swing * side * 0.4, sit) - stride * lift;
 			limb(side * 3.4, hipY, fx, fy, 11.4, side);
 		}
 		for (const side of [-1, 1]) {
-			const a = (side < 0 ? p.armL : p.armR).x;
+			const a = (side < 0 ? p.armL : p.armR).x + stride * side * Math.sin(cycle * 2 * Math.PI) * 0.16;
 			const sx = side * 8.5, sy = neckY + 3.5;
 			limb(sx, sy, sx + side * Math.sin(a) * 9.6, sy + Math.cos(a) * 9.6, 10.6, side);
 		}
@@ -546,7 +532,7 @@
 		if (dy) {
 			scrolled = window.scrollY;
 			for (const p of [pos, neck, ...scarf, ...puffs]) p.y -= dy;
-			if (move && 'y' in move) { move.y -= dy; if ('ty' in move) move.ty -= dy; }
+			if (move && 'y' in move) move.y -= dy;
 		}
 
 		const playing = listen();
