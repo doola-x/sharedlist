@@ -1,7 +1,9 @@
 // the ascii mascot: a little guy with headphones and a scarf.
 //   home / welcome / sign-in: hops between the boxes there, and now and then takes off and flies
 //                             a lap with the background particles
-//   sharedlist:               sits on the edge of the title bar and bops along while music plays
+//   sharedlist:               sits on the player controls above the volume slider (on phones, which
+//                             have no slider, on the title bar) and bops along while music plays.
+//                             turning the volume up knocks him off; he flies back
 //   anywhere else:            flies off, and comes back when there's somewhere to be
 //
 // he's a rig, not a text block: every glyph is a sprite drawn at sub-pixel positions, posed by
@@ -97,7 +99,7 @@
 
 	// --- where he is ---
 	const pos = { x: -90, y: 300 }, vel = { x: 0, y: 0 };
-	let state = 'away';   // away | rest | windup | hop | glide | fly
+	let state = 'away';   // away | rest | windup | hop | glide | fly | fall
 	let t = 0;            // seconds in this state
 	let wait = 0;         // how long to rest
 	let hopsLeft = 3;     // until the next flight
@@ -118,16 +120,21 @@
 		if (s.el.isConnected && visible(s.el)) {
 			const r = s.el.getBoundingClientRect();
 			if (s.sit) {
-				const title = nav.querySelector('span');
-				const right = title && visible(title) ? title.getBoundingClientRect().left - 46 : r.right - 23;
-				s.x = right; s.y = r.bottom - 1;
+				const volume = s.el !== nav && document.getElementById('volume');
+				if (volume) { const v = volume.getBoundingClientRect(); s.x = v.left + v.width / 2; s.y = r.top + 1; }
+				else { s.x = r.right - 23; s.y = r.bottom - 1; }
 			} else {
 				s.x = r.left + s.f * r.width; s.y = r.top;
 			}
 		}
 		return s;
 	}
-	const navSpot = () => spotPoint({ el: nav, sit: true });
+	const seat = () => {
+		const volume = document.getElementById('volume');
+		return volume && visible(volume) ? document.getElementById('controller') : nav;
+	};
+	const seatSpot = () => spotPoint({ el: seat(), sit: true });
+	const seated = () => !!(spot && spot.sit && spot.el === seat());
 
 	function textRects() {
 		const out = [];
@@ -214,6 +221,14 @@
 		wait = rand(0.9, 2.4);
 		enter('rest');
 	}
+	function fallOff() { // knocked upward, then tumbles down past everything and off the screen
+		const side = Math.random() < 0.5 ? -1 : 1;
+		vel.x = side * rand(50, 110); vel.y = -rand(300, 360);
+		move = { spin: side * rand(5.5, 7.5) };
+		spot = null;
+		pose.crouch.v -= 5;
+		enter('fall');
+	}
 	const tiltFor = heading => heading + Math.PI / 2 - 0.3;
 
 	function puff(n) {
@@ -258,9 +273,9 @@
 
 		if (f.stage === 'arrive') {
 			if (mode === 'none') f.stage = 'cruise';
-			else if (f.since > 0.45) { const to = mode === 'sit' ? navSpot() : pickSpot(); if (to) startGlide(to); }
+			else if (f.since > 0.45) { const to = mode === 'sit' ? seatSpot() : pickSpot(); if (to) startGlide(to); }
 		} else if (mode === 'sit') {
-			if (f.stage !== 'loop') startGlide(navSpot());
+			if (f.stage !== 'loop') startGlide(seatSpot());
 		} else if (pos.x > w + 90 || pos.y < -90 || pos.y > h + 120) {
 			enter('away');
 			wait = rand(0.2, 0.7);
@@ -283,7 +298,7 @@
 		}
 		if (state === 'rest') {
 			pose.crouch.t = 0;
-			if (mode === 'sit') { if (!spot.sit) startGlide(navSpot()); return; }
+			if (mode === 'sit') { if (!seated()) startGlide(seatSpot()); return; }
 			const homeless = !spot.el.isConnected || !visible(spot.el);
 			if (mode === 'none' || (t > wait && !spot.sit && hopsLeft <= 0)) { move = { then: 'fly' }; enter('windup'); return; }
 			if (t > wait || spot.sit || homeless) {
@@ -318,7 +333,14 @@
 			vel.x = da * (m.x - spot.x) + db * m.vx;
 			vel.y = da * (m.y - spot.y) + db * m.vy + dd * endV;
 			if (u >= 1) land(endV);
-			else if (mode === 'sit' && !spot.sit) startGlide(navSpot());
+			else if (mode === 'sit' && !seated()) startGlide(seatSpot());
+		} else if (state === 'fall') {
+			pos.x += vel.x * dt;
+			pos.y += vel.y * dt + GRAVITY * dt * dt / 2;
+			vel.y += GRAVITY * dt;
+			pose.crouch.t = 0;
+			pose.tilt.t += move.spin * dt;
+			if (pos.y > h + 120) { enter('away'); wait = 0.9; }
 		} else if (state === 'fly') fly(dt);
 	}
 
@@ -342,7 +364,8 @@
 		const air = state === 'hop', sitting = spot && spot.sit;
 		const settle = state === 'glide' ? 1 - smooth(0.5, 0.95, t / move.time) : 0;
 		const fl = state === 'fly' ? 1 : settle;
-		pose.fly.t = fl;
+		const falling = state === 'fall';
+		pose.fly.t = falling ? 0.8 : fl; // open mouth, legs and scarf flapping
 		pose.sit.t = sitting && (state === 'rest' || (state === 'glide' && t / move.time > 0.6)) ? 1 : 0;
 		if (state === 'glide') pose.tilt.t = clamp(vel.x / 380, -0.95, 0.95) * settle;
 		else if (air) pose.tilt.t = clamp(vel.x / 1100, -0.28, 0.28) * (vel.y < 0 ? 1 : -0.4);
@@ -351,7 +374,8 @@
 
 		const fall = air ? clamp(vel.y / 450, -1, 1) : 0;
 		const wave = Math.sin(clock * 9) * 0.1;
-		if (fl > 0.5) { pose.armR.t = 2.95 + wave; pose.armL.t = 0.25 - wave; }
+		if (falling) { pose.armL.t = 2 + Math.sin(clock * 17) * 0.8; pose.armR.t = 2 + Math.cos(clock * 17) * 0.8; }
+		else if (fl > 0.5) { pose.armR.t = 2.95 + wave; pose.armL.t = 0.25 - wave; }
 		else if (air) pose.armL.t = pose.armR.t = 1.15 + fall * 0.95;
 		else if (state === 'windup') pose.armL.t = pose.armR.t = 0.95;
 		else pose.armL.t = pose.armR.t = 0.42 + Math.sin(clock * 1.7) * 0.05;
@@ -366,7 +390,7 @@
 		else if (clock - mouse.seen < 2.5) { lx = clamp((mouse.x - pos.x) / 160, -1, 1); ly = clamp((mouse.y - pos.y + 30) / 160, -1, 1); }
 		pose.lookX.t = lx; pose.lookY.t = ly;
 
-		if (sitting) pose.scale.t = clamp((nav.getBoundingClientRect().height - 5) / 41, 0.7, 1.25);
+		if (sitting) pose.scale.t = spot.el === nav ? clamp((nav.getBoundingClientRect().height - 5) / 41, 0.7, 1.25) : 1.25;
 		else pose.scale.t = 1;
 
 		// blinks squash the eyes shut; the expression only changes while they're closed
@@ -560,8 +584,8 @@
 	// prefers-reduced-motion: he's there, standing or sitting, and doesn't move
 	function still() {
 		if (mode === 'none') { state = 'away'; spot = null; }
-		else if (!spot || !!spot.sit !== (mode === 'sit') || !spot.el.isConnected || !visible(spot.el)) {
-			spot = mode === 'sit' ? navSpot() : pickSpot();
+		else if (!spot || (mode === 'sit' ? !seated() : spot.sit) || !spot.el.isConnected || !visible(spot.el)) {
+			spot = mode === 'sit' ? seatSpot() : pickSpot();
 			state = spot ? 'rest' : 'away';
 		}
 		if (spot) {
@@ -580,6 +604,14 @@
 	resize();
 	window.addEventListener('resize', resize);
 	window.addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; mouse.seen = clock; }, { passive: true });
+	// the slider is rebuilt with the page, so listen on the document and compare with its last value
+	const volumes = new WeakMap();
+	document.addEventListener('input', e => {
+		if (e.target.id !== 'volume') return;
+		const before = volumes.get(e.target) ?? +e.target.defaultValue, now = +e.target.value;
+		volumes.set(e.target, now);
+		if (now > before && state === 'rest' && seated() && !REDUCED) fallOff();
+	});
 	requestAnimationFrame(frame);
 	// for poking at from the console
 	window.mascot = { get info() { return { state, mode, x: pos.x, y: pos.y, vx: vel.x, vy: vel.y, tilt: pose.tilt.x, groove: pose.groove.x, perch: spot && (spot.el.id || spot.el.className || spot.el.tagName) }; } };
