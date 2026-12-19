@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Server-side git hook: deploys when main is pushed to the server's checkout.
+# Installed by linking it into the server repo's .git/hooks (see docs/deploy.md).
+# The checkout must have receive.denyCurrentBranch=updateInstead, so the push itself updates
+# the working tree (and is refused if the tree has local edits).
+#   git push prod main           # deploy
+#   git push -o dev prod main    # deploy and turn on Cloudflare development mode
+set -euo pipefail
+
+# push hooks run inside .git with GIT_DIR set; work from the checkout instead
+unset GIT_DIR
+cd "$(dirname "$(readlink -f "$0")")/.."
+
+args=()
+for (( i = 0; i < ${GIT_PUSH_OPTION_COUNT:-0}; i++ )); do
+	opt_var="GIT_PUSH_OPTION_$i"
+	[[ ${!opt_var} == dev ]] && args+=(--dev)
+done
+
+while read -r old new ref; do
+	[[ $ref == refs/heads/main ]] || continue
+	exec ./scripts/deploy.sh --from "$old" ${args[@]+"${args[@]}"}
+done
