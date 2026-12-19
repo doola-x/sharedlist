@@ -68,10 +68,35 @@ int Sharedlist::createSharedlist(int user_id, const string& origin_type, const s
 	return id;
 }
 
+// one applied log entry and who caused it ("user" | "sync")
+struct LoggedAction {
+	optional<Action> action;
+	string source;
+	static LoggedAction fromRow(sqlite3_stmt* stmt) {
+		auto text = [&](int i) {
+			const unsigned char* t = sqlite3_column_text(stmt, i);
+			return t ? string(reinterpret_cast<const char*>(t)) : string();
+		};
+		return {Action::fromRecord(text(0), text(1)), text(2)};
+	}
+};
+
+static vector<LoggedAction> contentLog(const Database* db, int sharedlist_id) { // oldest first
+	return db->query<LoggedAction>("select kind, payload, source from sharedlist_actions where sharedlist_id = ?"
+		" and status = 'applied' and kind in ('add_track', 'remove_track', 'change_meta') order by id", {sharedlist_id});
+}
+
 int Sharedlist::saveSharedlistMeta(int sharedlist_id, const CatalogPlaylist& meta) const {
-	const string sql = "update sharedlists set name = ?, description = ?, image_url = ?,"
+	unordered_set<string> edited;
+	for (auto& e : contentLog(db, sharedlist_id)) {
+		if (e.action && e.action->kind == ActionKind::ChangeMeta && e.source == "user") edited.insert(e.action->field);
+	}
+	auto keep = [&](const char* field) { return static_cast<int>(edited.count(field)); };
+	const string sql = "update sharedlists set name = case when ? then name else ? end,"
+		" description = case when ? then description else ? end, image_url = case when ? then image_url else ? end,"
 		" origin_owner = ?, snapshot_id = ? where id = ?";
-	DbParams params = {meta.name, meta.description, meta.image_url, meta.owner, meta.snapshot, sharedlist_id};
+	DbParams params = {keep("name"), meta.name, keep("description"), meta.description, keep("image_url"), meta.image_url,
+		meta.owner, meta.snapshot, sharedlist_id};
 	return db->prepareStatement(sql, params);
 }
 
@@ -260,7 +285,7 @@ static vector<string> loadOrder(const Database* db, int sharedlist_id) {
 	return order;
 }
 
-int Sharedlist::syncSharedlistTracks(const vector<CatalogTrack>& tracks_vec, int sharedlist_id, int actor_id) const {
+int Sharedlist::syncSharedlistTracks(const vector<CatalogTrack>& tracks_vec, int sharedlist_id, int actor_id, bool complete) const {
 	vector<string> current = loadOrder(db, sharedlist_id);
 	unordered_set<string> have(current.begin(), current.end());
 
@@ -272,9 +297,26 @@ int Sharedlist::syncSharedlistTracks(const vector<CatalogTrack>& tracks_vec, int
 		if (want.insert(key).second) want_order.push_back(key);
 	}
 
+	// where each track came from, replayed from the log
+	unordered_set<string> from_origin; // in the list because the origin had it
+	unordered_set<string> ever_origin; // the origin has brought it in at some point
+	unordered_set<string> dismissed;   // the origin brought it in and a person took it out
+	for (auto& e : contentLog(db, sharedlist_id)) {
+		if (!e.action) continue;
+		const string& key = e.action->track_id;
+		if (e.action->kind == ActionKind::AddTrack) {
+			dismissed.erase(key);
+			if (e.source == "sync") { from_origin.insert(key); ever_origin.insert(key); }
+			else from_origin.erase(key);
+		} else if (e.action->kind == ActionKind::RemoveTrack) {
+			from_origin.erase(key);
+			if (e.source == "user" && ever_origin.count(key)) dismissed.insert(key);
+		}
+	}
+
 	vector<Action> batch;
 	for (auto& id : current) {
-		if (!want.count(id)) {
+		if (complete && !want.count(id) && from_origin.count(id)) {
 			Action a;
 			a.kind = ActionKind::RemoveTrack;
 			a.track_id = id;
@@ -282,7 +324,7 @@ int Sharedlist::syncSharedlistTracks(const vector<CatalogTrack>& tracks_vec, int
 		}
 	}
 	for (auto& id : want_order) {
-		if (!have.count(id)) {
+		if (!have.count(id) && !dismissed.count(id)) {
 			Action a;
 			a.kind = ActionKind::AddTrack;
 			a.track_id = id;

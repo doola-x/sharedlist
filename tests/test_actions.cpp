@@ -177,6 +177,30 @@ int main(int argc, char** argv) {
 	CHECK(sl.syncSharedlistTracks(origin, id, ALICE) == 0);
 	CHECK(order(id) == "t1,t3,t4");
 
+	// picking the same playlist again must not undo people's edits
+	{
+		int list = sl.createSharedlist(ALICE, "spotify", "pl-again");
+		vector<CatalogTrack> source = {sp("t1"), sp("t2"), sp("t3")};
+		CHECK(sl.syncSharedlistTracks(source, list, ALICE) == 0);
+		CHECK(sl.saveSharedlistMeta(list, {.name = "theirs", .description = "old"}) == 0);
+		Action rename; rename.kind = ActionKind::ChangeMeta; rename.field = "name"; rename.new_value = "ours";
+		CHECK(sl.apply(list, ALICE, {act(ActionKind::AddTrack, "t4", 0), act(ActionKind::RemoveTrack, "t2"), rename}).ok);
+		CHECK(order(list) == "t4,t1,t3");
+		CHECK(sl.syncSharedlistTracks(source, list, ALICE) == 0);
+		CHECK(order(list) == "t4,t1,t3");                       // t4 kept, t2 stays removed
+		CHECK(sl.syncSharedlistTracks({}, list, ALICE, false) == 0);
+		CHECK(order(list) == "t4,t1,t3");                       // a failed read removes nothing
+		CHECK(sl.syncSharedlistTracks({sp("t1"), sp("t2")}, list, ALICE) == 0);
+		CHECK(order(list) == "t4,t1");                          // the origin really dropped t3
+		CHECK(sl.saveSharedlistMeta(list, {.name = "theirs", .description = "new"}) == 0);
+		SharedlistInfoModel again;
+		CHECK(sl.getSharedlistInfo(list, again) && again.name == "ours" && again.description == "new");
+		// put back by a person, then taken out again: still theirs to decide
+		CHECK(sl.apply(list, ALICE, {act(ActionKind::AddTrack, "t2")}).ok);
+		CHECK(sl.apply(list, ALICE, {act(ActionKind::RemoveTrack, "t2")}).ok);
+		CHECK(sl.syncSharedlistTracks(source, list, ALICE) == 0 && order(list) == "t4,t1,t3");
+	}
+
 	// invites: the token authorizes exactly one add_member of the joiner, with the invite's role
 	const int64_t NOW = 1000000;
 	CHECK(sl.createInvite(id, ALICE, "tok-view", "viewer", NOW + 60) == 0);

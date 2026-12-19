@@ -648,12 +648,14 @@ void registerSharedlistRoutes(crow::App<ScopedRequest>& app) {
 			return crow::response(400, res);
 		}
 
-		auto tracks = origin->playlistTracks(auth, origin_id);
+		bool complete = false;
+		auto tracks = origin->playlistTracks(auth, origin_id, &complete);
+		if (!complete) cerr << "could not read all of " << origin_type << " playlist " << origin_id << ": adding what came back, removing nothing" << endl;
 		if (ctx.sharedlist_->addSharedlistTracks(tracks) == -1) {
 			res["status"] = "failure";
 			return crow::response(400, res);
 		}
-		ctx.sharedlist_->syncSharedlistTracks(tracks, sharedlist_id, ctx.user_id);
+		ctx.sharedlist_->syncSharedlistTracks(tracks, sharedlist_id, ctx.user_id, complete);
 
 		// the same recordings on every other service, so members on any service can play them.
 		// ISRC only: exact matches are facts worth storing; closest-guesses wait for a person.

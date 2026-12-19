@@ -312,7 +312,10 @@ int main() {
 		CHECK(one && one->name == "Road Trip");
 		CHECK(!lib.playlist(mut, "p.MISSING"));
 
-		auto tracks = lib.playlistTracks(mut, "p.ABC");
+		bool complete = false;
+		auto tracks = lib.playlistTracks(mut, "p.ABC", &complete);
+		CHECK(complete);
+		CHECK(lib.playlistTracks(mut, "p.GONE", &complete).empty() && !complete);
 		CHECK(tracks.size() == 3);
 		if (tracks.size() == 3) {
 			// the catalog song: real apple id, ISRC (so it keys by recording and matches across services)

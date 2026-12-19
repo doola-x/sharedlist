@@ -33,7 +33,7 @@ public:
 	// the user's library playlists (their music user token is auth.token)
 	vector<CatalogPlaylist> playlists(const UserAuth& auth) override;
 	optional<CatalogPlaylist> playlist(const UserAuth& auth, const string& playlist_id) override;
-	vector<CatalogTrack> playlistTracks(const UserAuth& auth, const string& playlist_id) override;
+	vector<CatalogTrack> playlistTracks(const UserAuth& auth, const string& playlist_id, bool* complete = nullptr) override;
 	// music user tokens can't be refreshed; the user re-links when one expires
 	optional<TokenGrant> refresh(const string&) override { return nullopt; }
 

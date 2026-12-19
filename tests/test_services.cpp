@@ -94,7 +94,14 @@ int main() {
 	CHECK(!spotify.playlist(auth, "missing"));
 
 	// playlist tracks: paged, local files / removed tracks (no id) skipped, isrc upper-cased
-	auto tracks = spotify.playlistTracks(auth, "pl1");
+	bool complete = false;
+	auto tracks = spotify.playlistTracks(auth, "pl1", &complete);
+	CHECK(complete);
+	CHECK(spotify.playlistTracks(auth, "missing", &complete).empty() && !complete); // an error isn't an empty playlist
+	{ // the second page fails: what was read comes back, marked incomplete
+		SpotifyService flaky([&](const HttpRequest& r) { return r.url.find("offset=3") != string::npos ? string() : fake(r); }, "cid", "csec");
+		CHECK(!flaky.playlistTracks(auth, "pl1", &complete).empty() && !complete);
+	}
 	CHECK(tracks.size() == 2);
 	if (tracks.size() == 2) {
 		CHECK(tracks[0].id == "t1" && tracks[0].isrc == "USABC0000001" && tracks[0].key() == "isrc:USABC0000001");
@@ -154,7 +161,7 @@ int main() {
 	auto next = [](const crow::json::rvalue& page) { return jsonStr(page, "next"); };
 	CHECK((fetchAllPages<long long>(get, "p1", items, next) == vector<long long>{1, 2, 3}));
 	CHECK(fetchAllPages<long long>(get, "missing", items, next).empty());
-	CHECK(fetchAllPages<long long>(get, "loop", items, next, 4).size() == 4);
+	CHECK(fetchAllPages<long long>(get, "loop", items, next, nullptr, 4).size() == 4);
 
 	cout << (failures ? "FAILED" : "all passed") << endl;
 	return failures ? 1 : 0;

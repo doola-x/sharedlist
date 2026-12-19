@@ -372,7 +372,8 @@ optional<CatalogPlaylist> AppleMusicService::playlist(const UserAuth& auth, cons
 	return p;
 }
 
-vector<CatalogTrack> AppleMusicService::playlistTracks(const UserAuth& auth, const string& playlist_id) {
+vector<CatalogTrack> AppleMusicService::playlistTracks(const UserAuth& auth, const string& playlist_id, bool* complete) {
+	if (complete) *complete = false;
 	if (!configured() || !auth) return {};
 	vector<string> user = {"Music-User-Token: " + auth.token};
 	return fetchAllPages<CatalogTrack>(
@@ -388,7 +389,7 @@ vector<CatalogTrack> AppleMusicService::playlistTracks(const UserAuth& auth, con
 			}
 			return items;
 		},
-		[](const crow::json::rvalue& page) { return resolveNext(jsonStr(page, "next")); });
+		[](const crow::json::rvalue& page) { return resolveNext(jsonStr(page, "next")); }, complete);
 }
 
 optional<string> AppleMusicService::verifyUserToken(const string& music_user_token) {

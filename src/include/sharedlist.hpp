@@ -20,8 +20,10 @@ public:
 
 	// caches tracks (keyed by recording) with their service's id in that service's column
 	int addSharedlistTracks(const vector<CatalogTrack>& tracks) const;
-	// diffs the origin's tracks against the list and applies the result as one batch
-	int syncSharedlistTracks(const vector<CatalogTrack>& tracks, int sharedlist_id, int actor_id) const;
+	// brings in what changed on the origin playlist, as one batch, without undoing people's edits:
+	// only tracks the origin brought in are removed when it drops them, and origin tracks someone
+	// removed here stay removed. complete = false (the origin couldn't be read to the end): only adds.
+	int syncSharedlistTracks(const vector<CatalogTrack>& tracks, int sharedlist_id, int actor_id, bool complete = true) const;
 	int createSharedlist(int user_id, const string& origin_type, const string& origin_id) const;
 
 	// membership: "owner" | "editor" | "viewer", or "" if user isn't a member
@@ -86,6 +88,7 @@ private:
 	ApplyResult applyAs(int sharedlist_id, int actor_id, string role, vector<Action> actions,
 		const string& source = "user") const;
 public:
+	// caches the origin's name / description / cover, except any a person has changed here
 	int saveSharedlistMeta(int sharedlist_id, const CatalogPlaylist& meta) const;
 	bool getSharedlistInfo(int sharedlist_id, SharedlistInfoModel& info) const;
 	vector<TrackModel> getSharedlistTracks(int sharedlist_id, int offset, int limit) const;

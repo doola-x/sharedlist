@@ -165,7 +165,8 @@ optional<CatalogPlaylist> SpotifyService::playlist(const UserAuth& auth, const s
 	return p;
 }
 
-vector<CatalogTrack> SpotifyService::playlistTracks(const UserAuth& auth, const string& playlist_id) {
+vector<CatalogTrack> SpotifyService::playlistTracks(const UserAuth& auth, const string& playlist_id, bool* complete) {
+	if (complete) *complete = false;
 	if (!auth) return {};
 	return fetchAllPages<CatalogTrack>(
 		[&](const string& url) { return get(url, auth.token); },
@@ -181,7 +182,7 @@ vector<CatalogTrack> SpotifyService::playlistTracks(const UserAuth& auth, const 
 			}
 			return items;
 		},
-		[](const crow::json::rvalue& page) { return jsonStr(page, "next"); });
+		[](const crow::json::rvalue& page) { return jsonStr(page, "next"); }, complete);
 }
 
 // --- auth ---

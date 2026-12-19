@@ -16,7 +16,7 @@ public:
 	vector<CatalogTrack> lookupIsrcs(const vector<string>& isrcs, const string& region) override;
 	vector<CatalogPlaylist> playlists(const UserAuth& auth) override;
 	optional<CatalogPlaylist> playlist(const UserAuth& auth, const string& playlist_id) override;
-	vector<CatalogTrack> playlistTracks(const UserAuth& auth, const string& playlist_id) override;
+	vector<CatalogTrack> playlistTracks(const UserAuth& auth, const string& playlist_id, bool* complete = nullptr) override;
 	optional<TokenGrant> refresh(const string& refresh_token) override;
 
 	// spotify-only: the oauth sign-in

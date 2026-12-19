@@ -109,7 +109,8 @@ public:
 	// a user's library, with their credentials
 	virtual vector<CatalogPlaylist> playlists(const UserAuth& auth) = 0;
 	virtual optional<CatalogPlaylist> playlist(const UserAuth& auth, const string& playlist_id) = 0;
-	virtual vector<CatalogTrack> playlistTracks(const UserAuth& auth, const string& playlist_id) = 0;
+	// complete, when given: false if the service failed part way, so the list may be missing tracks
+	virtual vector<CatalogTrack> playlistTracks(const UserAuth& auth, const string& playlist_id, bool* complete = nullptr) = 0;
 
 	// keep a stored link usable. nullopt: this service can't refresh (the user re-links instead)
 	virtual optional<TokenGrant> refresh(const string& refresh_token) = 0;
@@ -144,18 +145,21 @@ vector<optional<Match>> matchOn(MusicService& target, const vector<CatalogTrack>
 // --- shared mechanics ---
 
 // follows a service's "next page" links: the items of each page until next_of() returns "" or
-// max_pages is reached. a page that isn't JSON ends it.
+// max_pages is reached. a page that isn't JSON, or is an error ("error" from spotify, "errors" from
+// apple), ends it. complete, when given, says whether every page was read.
 template <class Item>
 vector<Item> fetchAllPages(const function<string(const string&)>& get, string url,
 		const function<vector<Item>(const crow::json::rvalue&)>& items_of,
-		const function<string(const crow::json::rvalue&)>& next_of, int max_pages = 100) {
+		const function<string(const crow::json::rvalue&)>& next_of, bool* complete = nullptr, int max_pages = 100) {
 	vector<Item> out;
+	if (complete) *complete = false;
 	for (int page = 0; page < max_pages && !url.empty(); page++) {
 		auto body = crow::json::load(get(url));
-		if (!body || body.t() != crow::json::type::Object) break;
+		if (!body || body.t() != crow::json::type::Object || body.has("error") || body.has("errors")) return out;
 		for (auto& item : items_of(body)) out.push_back(std::move(item));
 		url = next_of(body);
 	}
+	if (complete) *complete = url.empty();
 	return out;
 }
 
