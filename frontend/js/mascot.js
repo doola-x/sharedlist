@@ -11,6 +11,7 @@
 // matching position and velocity, and the scarf is a small rope simulation.
 (function () {
 	const REDUCED = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+	const PACE = 0.6;            // his clock against real time: scales every move, nod and blink
 	const GRAVITY = 1500;        // px/s^2
 	const CRUISE = 300;          // px/s in flight
 	const PERCHES = '#services_connect, #services_connect button, #services_linked, '
@@ -210,6 +211,7 @@
 		vel.x = Math.cos(-0.2) * CRUISE; vel.y = Math.sin(-0.2) * CRUISE;
 		pose.tilt.x = pose.tilt.t = tiltFor(-0.2); pose.tilt.v = 0;
 		pose.fly.x = 1;
+		pose.sit.x = pose.sit.v = 0;
 		enter('fly');
 		resetScarf();
 	}
@@ -221,12 +223,11 @@
 		wait = rand(0.9, 2.4);
 		enter('rest');
 	}
-	function fallOff() { // knocked upward, then tumbles down past everything and off the screen
+	function fallOff() { // slips off his seat: tips over sideways and drops off the screen
 		const side = Math.random() < 0.5 ? -1 : 1;
-		vel.x = side * rand(50, 110); vel.y = -rand(300, 360);
-		move = { spin: side * rand(5.5, 7.5) };
+		vel.x = side * rand(25, 45); vel.y = 0;
+		move = { spin: side * rand(2.4, 3.4) };
 		spot = null;
-		pose.crouch.v -= 5;
 		enter('fall');
 	}
 	const tiltFor = heading => heading + Math.PI / 2 - 0.3;
@@ -366,7 +367,8 @@
 		const fl = state === 'fly' ? 1 : settle;
 		const falling = state === 'fall';
 		pose.fly.t = falling ? 0.8 : fl; // open mouth, legs and scarf flapping
-		pose.sit.t = sitting && (state === 'rest' || (state === 'glide' && t / move.time > 0.6)) ? 1 : 0;
+		// still in his sitting pose as he falls: standing up would lift him first
+		pose.sit.t = state === 'fall' || sitting && (state === 'rest' || (state === 'glide' && t / move.time > 0.6)) ? 1 : 0;
 		if (state === 'glide') pose.tilt.t = clamp(vel.x / 380, -0.95, 0.95) * settle;
 		else if (air) pose.tilt.t = clamp(vel.x / 1100, -0.28, 0.28) * (vel.y < 0 ? 1 : -0.4);
 		else if (state === 'windup') pose.tilt.t = move.next ? clamp((move.next.x - pos.x) / 900, -0.14, 0.14) : 0.1;
@@ -374,7 +376,7 @@
 
 		const fall = air ? clamp(vel.y / 450, -1, 1) : 0;
 		const wave = Math.sin(clock * 9) * 0.1;
-		if (falling) { pose.armL.t = 2 + Math.sin(clock * 17) * 0.8; pose.armR.t = 2 + Math.cos(clock * 17) * 0.8; }
+		if (falling) { pose.armL.t = 1.9 + Math.sin(clock * 12) * 0.5; pose.armR.t = 1.9 + Math.cos(clock * 12) * 0.5; }
 		else if (fl > 0.5) { pose.armR.t = 2.95 + wave; pose.armL.t = 0.25 - wave; }
 		else if (air) pose.armL.t = pose.armR.t = 1.15 + fall * 0.95;
 		else if (state === 'windup') pose.armL.t = pose.armR.t = 0.95;
@@ -534,7 +536,7 @@
 	let last = 0, scrolled = window.scrollY;
 	function frame(now) {
 		requestAnimationFrame(frame);
-		const dt = Math.min((now - last) / 1000 || 0.016, 0.05); // a hidden tab resumes, not catches up
+		const dt = PACE * Math.min((now - last) / 1000 || 0.016, 0.05); // a hidden tab resumes, not catches up
 		last = now;
 		clock += dt;
 		checkPage();
@@ -578,7 +580,7 @@
 			if (p.age > p.life) puffs.splice(i, 1);
 		}
 		// particles.js: nearby particles fall in alongside him while he flies
-		window.mascotWake = state === 'fly' ? { x: pos.x, y: pos.y - 20, vx: vel.x / 60, vy: vel.y / 60 } : null;
+		window.mascotWake = state === 'fly' ? { x: pos.x, y: pos.y - 20, vx: vel.x * PACE / 60, vy: vel.y * PACE / 60 } : null;
 		draw();
 	}
 
