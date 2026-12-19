@@ -275,8 +275,12 @@ void registerUserRoutes(crow::App<ScopedRequest>& app) {
 			if (!auth) continue;
 			any_linked = true;
 			auto found = service->playlists(auth);
-			cerr << "playlists: user " << ctx.user_id << " " << service->name() << " -> " << found.size() << endl;
+			auto link = ctx.user_->link(ctx.user_id, service->name());
+			string account_id = link ? link->external_id : "";
+			size_t shown = 0;
 			for (auto& p : found) {
+				if (!pickable(p, account_id)) continue;
+				shown++;
 				crow::json::wvalue j;
 				j["service"] = p.service;
 				j["id"] = p.id;
@@ -289,6 +293,8 @@ void registerUserRoutes(crow::App<ScopedRequest>& app) {
 				j["track_count"] = p.track_count;
 				items.push_back(std::move(j));
 			}
+			cerr << "playlists: user " << ctx.user_id << " " << service->name() << " -> " << shown << " of " << found.size()
+				<< (account_id.empty() ? " (no account id stored: re-link to see owned playlists)" : "") << endl;
 		}
 		if (!any_linked) {
 			res["status"] = "no linked music service";

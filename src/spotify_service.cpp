@@ -82,7 +82,10 @@ CatalogPlaylist SpotifyService::parsePlaylist(const crow::json::rvalue& item) {
 	p.description = jsonStr(item, "description");
 	p.snapshot = jsonStr(item, "snapshot_id");
 	p.image_url = firstImage(item, &p.image_width, &p.image_height);
-	if (item.has("owner")) p.owner = jsonStr(item["owner"], "display_name");
+	if (item.has("owner")) {
+		p.owner = jsonStr(item["owner"], "display_name");
+		p.owner_id = jsonStr(item["owner"], "id");
+	}
 	if (item.has("tracks")) p.track_count = static_cast<int>(jsonInt(item["tracks"], "total", -1));
 	return p;
 }
@@ -155,7 +158,7 @@ vector<CatalogPlaylist> SpotifyService::playlists(const UserAuth& auth) {
 optional<CatalogPlaylist> SpotifyService::playlist(const UserAuth& auth, const string& playlist_id) {
 	if (!auth) return nullopt;
 	auto body = crow::json::load(get(API + "playlists/" + urlEscape(playlist_id)
-		+ "?fields=id,name,description,snapshot_id,images(url,width,height),owner(display_name),tracks(total)", auth.token));
+		+ "?fields=id,name,description,snapshot_id,images(url,width,height),owner(id,display_name),tracks(total)", auth.token));
 	if (!body || body.t() != crow::json::type::Object || !body.has("name")) return nullopt;
 	auto p = parsePlaylist(body);
 	if (p.id.empty()) p.id = playlist_id;

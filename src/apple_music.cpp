@@ -323,6 +323,8 @@ CatalogPlaylist AppleMusicService::parseLibraryPlaylist(const crow::json::rvalue
 	p.image_url = artworkUrl(a, 640);
 	if (!p.image_url.empty()) p.image_width = p.image_height = 640; // we ask apple for that size
 	p.snapshot = jsonStr(a, "lastModifiedDate"); // changes whenever the playlist does
+	// playlists added from the catalog (apple's editorial ones, other people's) can't be edited
+	if (a.has("canEdit")) p.editable = a["canEdit"].t() != crow::json::type::False;
 	return p;
 }
 

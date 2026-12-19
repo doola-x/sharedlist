@@ -15,7 +15,7 @@ static int failures = 0;
 static const string API = "https://api.spotify.com/v1/";
 
 static const string PLAYLISTS_1 = R"json({"items":[
-	{"id":"pl1","name":"Gull Lake","description":"summer","snapshot_id":"s1","owner":{"display_name":"me"},
+	{"id":"pl1","name":"Gull Lake","description":"summer","snapshot_id":"s1","owner":{"id":"sp_me","display_name":"me"},
 	 "images":[{"url":"http://img/1","width":640,"height":640}],"tracks":{"total":58}},
 	{"id":"pl2","name":"Mosaic","images":[{"url":"http://img/2","width":null,"height":null}],"tracks":{"total":3}}],
 	"next":"https://api.spotify.com/v1/me/playlists?offset=2&limit=50"})json";
@@ -68,6 +68,24 @@ int main() {
 			&& lists[0].image_width == 640 && lists[0].owner == "me" && lists[0].snapshot == "s1" && lists[0].track_count == 58);
 		CHECK(lists[1].image_url == "http://img/2" && lists[1].image_width == 0);
 		CHECK(lists[2].image_url.empty() && lists[2].track_count == -1);
+		CHECK(lists[0].owner_id == "sp_me" && lists[1].owner_id.empty());
+	}
+
+	// the playlist picker: your own playlists with square, sized covers only
+	{
+		auto pl = [](string owner_id, int w, int h, string url = "http://img") {
+			CatalogPlaylist p; p.owner_id = owner_id; p.image_url = url; p.image_width = w; p.image_height = h; return p;
+		};
+		CHECK(pickable(pl("sp_me", 640, 640), "sp_me"));
+		CHECK(!pickable(pl("distrokid", 640, 640), "sp_me"));  // someone else's
+		CHECK(!pickable(pl("sp_me", 640, 640), ""));           // can't confirm the owner
+		CHECK(!pickable(pl("sp_me", 0, 0), "sp_me"));          // uploaded cover, no size
+		CHECK(!pickable(pl("sp_me", 640, 300), "sp_me"));      // not square
+		CHECK(!pickable(pl("sp_me", 640, 640, ""), "sp_me"));  // no cover
+		CHECK(pickable(pl("", 640, 640), ""));                 // a service without owners (apple)
+		auto saved = pl("", 640, 640);
+		saved.editable = false;
+		CHECK(!pickable(saved, ""));                            // apple: added from the catalog
 	}
 	CHECK(!sent.empty() && sent[0].bearer == "user-acc"); // the user's own token for their library
 	CHECK(spotify.playlists(UserAuth{}).empty());          // not linked: no request

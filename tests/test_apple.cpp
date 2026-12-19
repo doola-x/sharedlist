@@ -269,7 +269,7 @@ int main() {
 			 "lastModifiedDate":"2026-11-01T10:00:00Z","artwork":{"width":null,"height":null,"url":"https://is1-ssl.mzstatic.com/a/{w}x{h}cc.jpg"}}},
 			{"id":"p.NOART","type":"library-playlists","attributes":{"name":"No Art"}}],
 			"next":"/v1/me/library/playlists?offset=2"})json";
-		static const string LIB_PLAYLISTS_2 = R"json({"data":[{"id":"p.LAST","type":"library-playlists","attributes":{"name":"Last"}}]})json";
+		static const string LIB_PLAYLISTS_2 = R"json({"data":[{"id":"p.LAST","type":"library-playlists","attributes":{"name":"Last","canEdit":false}}]})json";
 		static const string LIB_TRACKS_1 = R"json({"data":[
 			{"id":"i.1","type":"library-songs","attributes":{"name":"Bohemian Rhapsody","artistName":"Queen","durationInMillis":354947,
 			 "playParams":{"id":"i.1","kind":"song","isLibrary":true,"catalogId":"900000001"}},
@@ -304,6 +304,7 @@ int main() {
 			CHECK(pls[0].image_url == "https://is1-ssl.mzstatic.com/a/640x640cc.jpg" && pls[0].image_width == 640);
 			CHECK(pls[0].snapshot == "2026-11-01T10:00:00Z");
 			CHECK(pls[1].image_url.empty() && pls[1].image_width == 0 && pls[2].id == "p.LAST");
+			CHECK(pls[0].editable && !pls[2].editable); // canEdit missing: assume it's theirs
 		}
 		CHECK(!seen.empty() && !seen[0].bearer.empty()); // developer token + the user's token
 		CHECK(lib.playlists(UserAuth{}).empty() && lib.playlists(UserAuth{"wrong", "us"}).empty());

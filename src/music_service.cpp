@@ -23,6 +23,12 @@ string CatalogTrack::artistNames() const {
 	return out;
 }
 
+bool pickable(const CatalogPlaylist& p, const string& account_id) {
+	if (!p.editable) return false;
+	if (!p.owner_id.empty() && p.owner_id != account_id) return false; // unknown account_id: can't confirm, so no
+	return !p.image_url.empty() && p.image_width > 0 && p.image_width == p.image_height;
+}
+
 MusicService* ServiceRegistry::add(unique_ptr<MusicService> service) {
 	services.push_back(std::move(service));
 	return services.back().get();

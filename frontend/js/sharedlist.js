@@ -1598,6 +1598,8 @@ function loadContent(page, box) {
 	    });
 }
 
+const PLAYLIST_TILE = 160; // px, every cover in the playlist picker
+
 function fetchPlaylists() {
 	return new Promise((resolve, reject) => {
 		fetch('/api/playlists', { credentials: 'same-origin' })
@@ -1951,10 +1953,10 @@ function loadAuthd() {
 				child.appendChild(tag);
 				child.style.transition = ".2s ease";
 				child.style.cursor = "pointer";
-				// playlists from every linked service, one shape. spotify leaves the size off some
-				// covers (mosaics, uploads); those used to be skipped, now they get a default size
-				if (!row.image_url) return;
-				const img = { url: row.image_url, width: row.image_width || 300, height: row.image_height || 300 };
+				// the server only sends your own playlists with square covers (see pickable());
+				// every tile is drawn at the same size whatever the cover's real resolution
+				if (!row.image_url || !row.image_width || row.image_width !== row.image_height) return;
+				const img = { url: row.image_url, width: PLAYLIST_TILE * 4, height: PLAYLIST_TILE * 4 };
 				const image = document.createElement('div');
 				image.style.width = img.width/4 + "px";
 				image.style.height = img.height/4 + "px";

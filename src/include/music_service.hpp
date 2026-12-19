@@ -58,9 +58,16 @@ struct CatalogPlaylist {
 	int image_width = 0;
 	int image_height = 0;
 	string owner;
+	string owner_id;      // the account that made it (spotify user id); "" when the service doesn't say
+	bool editable = true; // false: someone else's playlist the user only saved (apple's canEdit)
 	string snapshot; // changes whenever the playlist does (spotify snapshot_id)
 	int track_count = -1;
 };
+
+// whether the playlist picker shows it: the user's own playlist (account_id is their id on that
+// service, from the stored link), with a cover we know is square so every tile is the same size.
+// spotify gives sizes only for the 2x2 mosaics it makes; uploaded and editorial covers have none.
+bool pickable(const CatalogPlaylist& p, const string& account_id);
 
 struct AccountProfile { // who a linked account is
 	string id;
